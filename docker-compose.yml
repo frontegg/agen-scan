@@ -1,0 +1,87 @@
+# agen-scan with a local model. Three steps:
+#
+#   1. docker compose run --rm pull          # once: download the model (needs the internet)
+#   2. put the input in ./input              # see README
+#   3. docker compose run --rm scan --claude-export /input/export.zip
+#
+# Steps 1 and 3 never run together. The `scan` and `ollama` services sit on a
+# network with no route to the internet, so prompt text cannot leave the host.
+name: agen-scan
+
+x-model: &model ${AGEN_SCAN_MODEL:-qwen2.5:7b}
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    networks: [sealed]
+    volumes: [models:/root/.ollama]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  scan:
+    build: .
+    image: agen-scan:local
+    depends_on:
+      ollama: { condition: service_healthy }
+    networks: [sealed]
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      AGEN_SCAN_MODEL: *model
+    volumes:
+      - ${AGEN_SCAN_INPUT:-./input}:/input:ro
+      - ${AGEN_SCAN_REPORT:-./agen-scan-report}:/report
+    user: "${AGEN_SCAN_UID:-10001}:${AGEN_SCAN_GID:-10001}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["python", "-m", "agenscan", "scan", "--out", "/report"]
+
+  # Prints the shape of an export (key names, types, counts; no values). No network, no model.
+  inspect:
+    image: agen-scan:local
+    build: .
+    profiles: [tools]
+    network_mode: none
+    volumes:
+      - ${AGEN_SCAN_INPUT:-./input}:/input:ro
+    user: "${AGEN_SCAN_UID:-10001}:${AGEN_SCAN_GID:-10001}"
+    read_only: true
+    cap_drop: [ALL]
+    entrypoint: ["python", "-m", "agenscan", "inspect"]
+
+  # Downloads the model into the shared volume. The only step with internet access and no data.
+  pull:
+    image: ollama/ollama:latest
+    profiles: [setup]
+    networks: [egress]
+    volumes: [models:/root/.ollama]
+    environment:
+      MODEL: *model
+    entrypoint: ["/bin/sh", "-c", "ollama serve >/dev/null 2>&1 & sleep 4 && ollama pull \"$$MODEL\""]
+
+  # Claude Enterprise only: reads the Compliance API into ./input/claude-api. No model runs here.
+  fetch:
+    image: agen-scan:local
+    build: .
+    profiles: [api]
+    networks: [egress]
+    environment:
+      ANTHROPIC_COMPLIANCE_ACCESS_KEY: ${ANTHROPIC_COMPLIANCE_ACCESS_KEY:-}
+    volumes:
+      - ${AGEN_SCAN_INPUT:-./input}:/input
+    user: "${AGEN_SCAN_UID:-10001}:${AGEN_SCAN_GID:-10001}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["python", "-m", "agenscan", "fetch-claude", "--out", "/input/claude-api"]
+
+networks:
+  sealed:
+    internal: true
+  egress: {}
+
+volumes:
+  models: {}

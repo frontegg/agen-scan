@@ -1,0 +1,24 @@
+#!/bin/sh
+# agen-scan: one command from the Claude export manifest to the report.
+#
+#   ./agen-scan MANIFEST.json [scan options]
+#
+# Step 1 and 2 run on this machine and talk to claude.ai only: they get the ZIP
+# parts of the export. Step 3 runs in Docker on a network with no route to the
+# internet: it reads the parts and writes the report.
+set -eu
+[ $# -ge 1 ] || { echo "usage: ./agen-scan MANIFEST.json [scan options]" >&2; exit 2; }
+MANIFEST=$1; shift
+HERE=$(cd "$(dirname "$0")" && pwd)
+export AGEN_SCAN_INPUT="${AGEN_SCAN_INPUT:-$HERE/input}"
+export AGEN_SCAN_REPORT="${AGEN_SCAN_REPORT:-$HERE/agen-scan-report}"
+export AGEN_SCAN_UID="${AGEN_SCAN_UID:-$(id -u)}" AGEN_SCAN_GID="${AGEN_SCAN_GID:-$(id -g)}"
+mkdir -p "$AGEN_SCAN_INPUT" "$AGEN_SCAN_REPORT"
+
+echo "agen-scan: input $AGEN_SCAN_INPUT, report $AGEN_SCAN_REPORT" >&2
+PYTHONPATH="$HERE" python3 -m agenscan fetch-export "$MANIFEST" --out "$AGEN_SCAN_INPUT/export"
+
+echo "[3/3] scan: sealed, no internet. The local model reads the conversations." >&2
+cd "$HERE"
+docker compose run --rm scan --claude-export /input/export "$@"
+echo "report: $AGEN_SCAN_REPORT/report.html" >&2

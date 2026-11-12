@@ -1,0 +1,119 @@
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+
+from agenscan import forensic, report
+from agenscan.__main__ import main
+from agenscan.analyze import analyze, connector_of, short_tool, urls_in
+from agenscan.records import ASSISTANT, TOOL_CALL, TOOL_RESULT, USER, Record
+from tests import fixtures as fx
+
+KEY = "AKIA" + "QWERTYUIOPASDFGH"          # the shape of an AWS key ID; not a real key
+EVIL = "<script>alert(1)</script>"
+
+
+def _records():
+    base = dict(source="claude_export", user="dana@example.com", conversation_id="c-1", title=f"Deploy {EVIL}")
+    return [
+        Record(role=USER, text=f"use this key {KEY} please {EVIL}", timestamp="2026-01-02T10:00:00Z", **base),
+        Record(role=ASSISTANT, text="ok", timestamp="2026-01-02T10:00:05Z", **base),
+        Record(role=TOOL_CALL, tool_name="web_fetch", text='{"url": "https://example.org/a/b?q=1"}',
+               timestamp="2026-01-02T10:00:06Z", **base),
+        Record(role=TOOL_CALL, tool_name="Work apps:call-tool", connector="Work apps", inner_tool="send_message",
+               server_url="https://gw.example.net/mcp", text='{"toolName": "send_message"}',
+               timestamp="2026-01-02T10:00:07Z", **base),
+        Record(role=TOOL_RESULT, tool_name="web_fetch", text="x" * 20000 + f" {KEY} " + "y" * 20000,
+               timestamp="2026-01-02T10:00:08Z", **base),
+        Record(role=USER, text="no finding here", timestamp="2026-01-03T10:00:00Z", source="claude_export",
+               user="lee@example.com", conversation_id="c-2", title="Plain"),
+    ]
+
+
+class ForensicTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, "forensic")
+
+    def read(self, name):
+        with open(os.path.join(self.out, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def build(self):
+        recs = _records()
+        return forensic.build(recs, analyze(iter(recs)).findings, self.out)
+
+    def test_a_finding_links_to_the_record_with_the_match_marked(self):
+        counts = self.build()
+        self.assertEqual((counts["pages"], counts["findings"], counts["calls"]), (2, 2, 2))
+        index = self.read("index.html")
+        self.assertIn('href="c/claude_export-c-1.html#r0"', index)
+        self.assertIn("dana@example.com", index)
+        self.assertNotIn(KEY, index)                       # the index shows the mask only
+        page = self.read("c/claude_export-c-1.html")
+        block = page[page.index('id="r0"'):page.index('id="r1"')]
+        self.assertIn(f"<mark title=\"AWS access key ID\">{KEY}</mark>", block)
+
+    def test_untrusted_text_is_escaped_and_no_script_runs(self):
+        self.build()
+        for name in ("index.html", "connectors.html", "c/claude_export-c-1.html"):
+            page = self.read(name)
+            self.assertNotIn("<script", page)
+            self.assertIn("default-src &#x27;none&#x27;", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", self.read("c/claude_export-c-1.html"))
+
+    def test_a_long_block_shows_the_start_and_the_match(self):
+        self.build()
+        page = self.read("c/claude_export-c-1.html")
+        block = page[page.index('id="r4"'):]
+        self.assertIn("characters not shown", block)
+        self.assertIn(f">{KEY}</mark>", block)
+        self.assertLess(len(block), 12000)
+
+    def test_connectors_page_shows_user_time_tool_and_url(self):
+        self.build()
+        page = self.read("connectors.html")
+        for text in ("Work apps", "gw.example.net", "send_message", "dana@example.com", "2026-01-02 10:00:06",
+                     "https://example.org/a/b?q=1", "example.org", 'href="c/claude_export-c-1.html#r2"'):
+            self.assertIn(text, page)
+
+    def test_files_are_private(self):
+        self.build()
+        self.assertEqual(os.stat(self.out).st_mode & 0o777, 0o700)
+        for name in ("index.html", "connectors.html", "c/claude_export-c-1.html"):
+            self.assertEqual(os.stat(os.path.join(self.out, name)).st_mode & 0o777, 0o600)
+
+    def test_helpers(self):
+        call = _records()[3]
+        self.assertEqual((connector_of(call), short_tool(call)), ("Work apps", "call-tool > send_message"))
+        self.assertEqual(connector_of(Record("s", "u", "c", TOOL_CALL, tool_name="mcp__jira__get")), "jira")
+        self.assertEqual(connector_of(Record("s", "u", "c", TOOL_CALL, tool_name="bash")), "Claude built-in tools")
+        self.assertEqual(urls_in('a https://a.example/x, "https://b.example/y" https://a.example/x'),
+                         ["https://a.example/x", "https://b.example/y"])
+
+    def test_main_report_shows_connectors_and_hosts_without_the_url_path(self):
+        doc = report.build(analyze(iter(_records())), {}, ["x"])
+        html = report.to_html(doc)
+        self.assertIn("Work apps", html)
+        self.assertIn("example.org", html)
+        self.assertNotIn("/a/b", html)
+        self.assertNotIn(KEY, html)
+        self.assertNotIn("forensic/index.html", html)
+
+    def test_command_line(self):
+        out = os.path.join(self.tmp.name, "r")
+        export = fx.claude_export(self.tmp.name)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["scan", "--claude-export", export, "--llm", "off", "--forensic",
+                                   "--pseudonymize-users", "--out", out]), 2)
+            self.assertEqual(main(["scan", "--claude-export", export, "--llm", "off", "--forensic", "--out", out]), 0)
+        self.assertTrue(os.path.isfile(os.path.join(out, "forensic", "index.html")))
+        with open(os.path.join(out, "report.html"), encoding="utf-8") as fh:
+            self.assertIn("forensic/index.html", fh.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# Real data never goes into the repository. Use AGEN_SCAN_INPUT and AGEN_SCAN_REPORT for other folders.
+/input/
+/agen-scan-report/
+*.zip
+*.tar.gz
+manifest-*.json
+findings.json
+report.html
+report.md
+forensic/
+
+# Licensed fonts (PP Neue Machina, PP Neue Montreal). See agenscan/brand/README.md.
+agenscan/brand/*.woff2
+
+.DS_Store
+.env

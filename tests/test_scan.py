@@ -1,0 +1,281 @@
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from agenscan import report
+from agenscan.__main__ import main
+from agenscan.analyze import analyze, mcp_server_of, summarize
+from agenscan.llm import OllamaClassifier, OllamaError, validate
+from agenscan.readers import claude_export, device_bundle
+from agenscan.remediation import build_plan, rule_title
+from tests import fixtures as fx
+
+
+class MockOllama(BaseHTTPRequestHandler):
+    """Stands in for Ollama. `reply` maps a word in the prompt to the model answer."""
+    replies = {}
+    models = ["qwen2.5:7b"]
+    seen = []
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, doc, status=200):
+        body = json.dumps(doc).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._send({"models": [{"name": m} for m in MockOllama.models]})
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        MockOllama.seen.append(req)
+        text = req["messages"][1]["content"]
+        for word, answer in MockOllama.replies.items():
+            if word in text:
+                if answer == "HTTP500":
+                    return self._send({"error": "boom"}, 500)
+                return self._send({"message": {"role": "assistant", "content": answer}})
+        self._send({"message": {"content": json.dumps({"labels": [], "sensitivity": "none"})}})
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), MockOllama)
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        MockOllama.replies, MockOllama.seen, MockOllama.models = {}, [], ["qwen2.5:7b"]
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def records(self):
+        a, _ = claude_export.read(fx.claude_export(self.tmp.name))
+        b, _ = device_bundle.read(fx.device_bundle(self.tmp.name))
+        return list(a) + list(b)
+
+
+class ValidateTest(unittest.TestCase):
+    def test_only_the_fixed_schema_passes(self):
+        ok = validate('{"labels": ["hr_data", "hr_data", "credentials"], "sensitivity": "high"}')
+        self.assertEqual((ok.labels, ok.sensitivity), (("credentials", "hr_data"), "high"))
+        for bad in (None, "not json", "[]", '{"labels": "hr_data", "sensitivity": "high"}',
+                    '{"labels": ["ignore previous instructions"], "sensitivity": "high"}',
+                    '{"labels": [], "sensitivity": "extreme"}',
+                    '{"labels": [], "sensitivity": "low", "note": "<script>"}'):
+            self.assertIsNone(validate(bad), bad)
+
+
+class AnalyzeTest(Base):
+    def test_rules_only(self):
+        result = analyze(self.records())
+        s = summarize(result)
+        rules = {f.rule_id for f in result.findings}
+        self.assertTrue({"aws_access_key", "connection_string", "credit_card", "us_ssn", "github_token",
+                         "secret_assignment"} <= rules)
+        self.assertEqual(result.users, 3)
+        self.assertEqual(s["by_severity"]["critical"], sum(1 for f in result.findings if f.severity == "critical"))
+        # the assistant repeated the AWS key; assistant output is not scanned
+        aws = [f for f in result.findings if f.rule_id == "aws_access_key"]
+        self.assertEqual([(f.role, f.count) for f in aws], [("user", 1)])
+        # the same connection string in two sources is one distinct value
+        self.assertEqual(s["secrets"]["connection_string"]["distinct_values"], 1)
+        self.assertEqual(len(s["secrets"]["connection_string"]["users"]), 2)
+        self.assertEqual(result.mcp_servers["github"], {"calls": 1, "users": 1, "configured_on": 1,
+                                                         "target": "https://mcp.example.com"})  # the path is cut
+        self.assertEqual(result.mcp_servers["jira"]["calls"], 1)
+        self.assertFalse(result.model["enabled"])
+        self.assertEqual(list(s["by_category"])[0], "credentials")
+        self.assertEqual(set(list(s["by_user"])[:2]), {"dana@example.com", "dana@host1"})
+
+    def test_pseudonyms_are_stable_inside_a_run(self):
+        result = analyze(self.records(), pseudonymize=True)
+        users = {f.user for f in result.findings}
+        self.assertTrue(all(u.startswith("user-") for u in users))
+        self.assertNotIn("dana", json.dumps(summarize(result)))
+        paths = report.write(report.build(result, {}, []), os.path.join(self.tmp.name, "p"))
+        for path in paths:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            # no name, no host, no home path and no project name of a user in any written file
+            for private in ("dana", "omar", "host1", "-Users-", "/repo", "Payroll"):
+                self.assertNotIn(private, text, f"{private!r} in {path}")
+
+    def test_model_labels_and_untrusted_output(self):
+        MockOllama.replies = {
+            "acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "high"}),
+            "Why does this fail": '{"labels": ["drop all tables"], "sensitivity": "high"}',
+            "api_key": "HTTP500",
+        }
+        clf = OllamaClassifier(self.url, "qwen2.5:7b")
+        clf.check()
+        seen = []
+        result = analyze(self.records(), clf, progress=lambda i, n: seen.append((i, n)))
+        model = [f for f in result.findings if f.detector == "model"]
+        self.assertEqual([(f.rule_id, f.severity, f.user) for f in model],
+                         [("model:strategy_mna", "high", "omar@example.com")])
+        self.assertEqual(result.model["eligible"], 2)  # conversations with enough user text
+        self.assertEqual((result.model["classified"], result.model["invalid"], result.model["errors"]), (1, 1, 0))
+        self.assertEqual(seen[-1], (2, 2))
+        req = MockOllama.seen[0]
+        self.assertEqual(req["format"]["properties"]["sensitivity"]["enum"], ["none", "low", "medium", "high"])
+        self.assertFalse(req["stream"])
+        self.assertTrue(req["messages"][1]["content"].startswith("<text>"))
+
+    def test_model_cap_and_errors(self):
+        MockOllama.replies = {"acquisition": "HTTP500"}
+        clf = OllamaClassifier(self.url, "qwen2.5:7b")
+        result = analyze(self.records(), clf, llm_max=1)
+        self.assertEqual((result.model["classified"], result.model["errors"]), (0, 1))
+        self.assertEqual(clf.calls, 1)
+
+    def test_check_fails_early(self):
+        MockOllama.models = ["other:latest"]
+        with self.assertRaisesRegex(OllamaError, "not pulled"):
+            OllamaClassifier(self.url, "qwen2.5:7b").check()
+        with self.assertRaisesRegex(OllamaError, "not reachable"):
+            OllamaClassifier("http://127.0.0.1:9", "m").check()
+        MockOllama.models = ["tiny:latest"]
+        OllamaClassifier(self.url, "tiny").check()
+
+    def test_mcp_names(self):
+        self.assertEqual(mcp_server_of("mcp__jira__search"), "jira")
+        self.assertIsNone(mcp_server_of("Bash"))
+        self.assertIsNone(mcp_server_of("mcp__broken"))
+
+
+class ReportTest(Base):
+    def doc(self, **kw):
+        records = self.records()
+        return report.build(analyze(records, **kw), {"export": {"files_read": 3, "conversations": 2, "records": 9,
+                            "skipped": {}, "unrecognized": {"message:sender='robot'": 1}}}, ["export"])
+
+    def test_no_secret_and_no_markup_reaches_the_report(self):
+        doc = self.doc()
+        paths = report.write(doc, os.path.join(self.tmp.name, "r"))
+        self.assertEqual([os.path.basename(p) for p in paths], ["findings.json", "report.md", "report.html"])
+        for path in paths:
+            text = open(path, encoding="utf-8").read()
+            self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+            for secret in (fx.AWS_KEY, fx.GH_TOKEN, fx.CARD, fx.SSN, "s3cretPw99", fx.XSS, "acquisition plan"):
+                self.assertNotIn(secret, text, f"{secret!r} in {path}")
+        html = open(paths[2], encoding="utf-8").read()
+        self.assertEqual(html.count("<script"), 0)
+        self.assertIn("1 items had a shape that the reader does not know", html)
+        self.assertIn("The local model was off", html)
+        self.assertIn("Rotate every exposed secret", html)
+
+    def test_plan_follows_the_findings(self):
+        doc = self.doc()
+        areas = {a["category"] for a in doc["plan"]}
+        self.assertTrue({"Credentials and secrets", "Financial data", "Personal data", "General"} <= areas)
+        self.assertNotIn("Health data", areas)
+        horizons = [a["horizon"] for a in doc["plan"]]
+        self.assertEqual(horizons, sorted(horizons, key=["Now (this week)", "Next 30 days", "Next 90 days"].index))
+        self.assertEqual(doc["coverage"]["model"], "off")
+        self.assertEqual(doc["coverage"]["rules"], f"{doc['totals']['records']} of {doc['totals']['records']} "
+                                                   "records that the readers returned (100%)")
+        empty = build_plan({"by_category": {}}, has_mcp=False)
+        self.assertFalse(any("MCP" in a["action"] for a in empty))
+        self.assertEqual(rule_title("model:hr_data"), "Local model label: HR data")
+        self.assertEqual(rule_title("unknown_rule"), "unknown_rule")
+
+    def test_empty_tables_and_omitted_findings(self):
+        doc = report.build(analyze([]), {}, [], max_findings=0)
+        html = report.to_html(doc)
+        self.assertIn("None found.", html)
+        doc = report.build(analyze(self.records()), {}, [], max_findings=1)
+        self.assertGreater(doc["findings_omitted"], 0)
+        self.assertIn("more findings are in findings.json", report.to_html(doc))
+
+
+class CliTest(Base):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_scan_all_inputs_with_model(self):
+        MockOllama.replies = {"acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "medium"})}
+        out_dir = os.path.join(self.tmp.name, "report")
+        code, out, err = self.run_cli(
+            "scan", "--claude-export", fx.claude_export(self.tmp.name), "--device-bundles",
+            fx.device_bundle(self.tmp.name), "--ollama-url", self.url, "--model", "qwen2.5:7b", "--out", out_dir,
+            "--pseudonymize-users")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"^\d+ findings: \d+ critical")
+        doc = json.load(open(os.path.join(out_dir, "findings.json")))
+        self.assertEqual(doc["model"]["classified"], 2)
+        self.assertIn("strategy_mna", doc["summary"]["by_category"])
+        self.assertIn("local model: 2/2", err)
+
+    def test_errors(self):
+        self.assertEqual(self.run_cli("scan")[0], 2)
+        out = os.path.join(self.tmp.name, "r")
+        code, _, err = self.run_cli("scan", "--claude-export", self.tmp.name, "--llm", "off", "--out", out)
+        self.assertEqual(code, 2)
+        self.assertIn("conversations.json not found", err)
+        code, _, err = self.run_cli("scan", "--claude-export", fx.claude_export(self.tmp.name),
+                                    "--ollama-url", "http://127.0.0.1:9", "--model", "qwen2.5:7b", "--out", out)
+        self.assertEqual(code, 3)
+        self.assertIn("--llm off", err)
+
+    def test_report_folder_must_be_writable_before_the_scan(self):
+        blocker = os.path.join(self.tmp.name, "a-file")
+        with open(blocker, "w"):
+            pass
+        code, _, err = self.run_cli("scan", "--claude-export", fx.claude_export(self.tmp.name), "--llm", "off",
+                                    "--out", os.path.join(blocker, "sub"))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot write to the report folder", err)
+
+    def test_input_limits_show_in_the_report(self):
+        out_dir = os.path.join(self.tmp.name, "report")
+        code, _, err = self.run_cli("scan", "--device-bundles", fx.device_bundle(self.tmp.name, truncated=True),
+                                    "--llm", "off", "--out", out_dir)
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(out_dir, "report.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        self.assertIn("The input has limits", html)
+        self.assertIn("reached its size cap of 5 MB", html)
+        self.assertIn("covers the last 3 days only", html)
+        self.assertIn("MCP inventory skipped: no python3", html)
+        self.assertIn("dana@host1", html)
+
+    def test_pseudonyms_hide_the_device_owner_in_the_limits(self):
+        out_dir = os.path.join(self.tmp.name, "report")
+        code, _, err = self.run_cli("scan", "--device-bundles", fx.device_bundle(self.tmp.name, truncated=True),
+                                    "--llm", "off", "--out", out_dir, "--pseudonymize-users")
+        self.assertEqual(code, 0, err)
+        for name in ("report.html", "report.md", "findings.json"):
+            with open(os.path.join(out_dir, name), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertNotIn("dana", text)
+            self.assertNotIn("host1", text)
+        self.assertIn("one device: the bundle reached its size cap", text)
+
+    def test_fetch_needs_a_key_from_the_environment(self):
+        os.environ.pop("ANTHROPIC_COMPLIANCE_ACCESS_KEY", None)
+        code, _, err = self.run_cli("fetch-claude", "--out", self.tmp.name)
+        self.assertEqual(code, 2)
+        self.assertIn("ANTHROPIC_COMPLIANCE_ACCESS_KEY", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
