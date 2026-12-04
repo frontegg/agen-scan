@@ -52,14 +52,22 @@ details{scroll-margin-top:72px}main:has(.view:target) #overview{display:none}
 border-radius:18px;padding:22px}
 .hero{display:grid;grid-template-columns:1.25fr 1fr;gap:40px;align-items:center;padding:64px 0 8px;position:relative}
 .hero:before{content:"";position:absolute;inset:-80px -200px auto auto;width:760px;height:560px;pointer-events:none;
-background:radial-gradient(closest-side,rgba(90,93,234,.30),rgba(78,208,255,.10) 55%,transparent 75%);z-index:-1}
+background:radial-gradient(closest-side,var(--glow,rgba(90,93,234,.30)),var(--glow2,rgba(78,208,255,.10)) 55%,transparent 75%);z-index:-1}
+.lvl-critical{--lv:#ff4d5e;--glow:rgba(255,45,85,.34);--glow2:rgba(255,101,104,.10);--lvgrad:linear-gradient(90deg,#ff9a73,#ff4d5e 60%,#ff2d55)}
+.lvl-high{--lv:#ff9a73;--glow:rgba(255,154,115,.30);--glow2:rgba(255,210,54,.08);--lvgrad:linear-gradient(90deg,#ffd236,#ff9a73 60%,#ff6568)}
+.lvl-medium{--lv:#ffd236;--glow:rgba(255,210,54,.22);--glow2:rgba(255,154,115,.06);--lvgrad:linear-gradient(90deg,#4ed0ff,#ffd236)}
+.lvl-low{--lv:#4ed0ff;--lvgrad:var(--grad)}
+.hero h1 em{background-image:var(--lvgrad)}
+.lvl-critical .dial svg{animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{50%{filter:drop-shadow(0 0 44px var(--lv))}}
+@media (prefers-reduced-motion:reduce){.lvl-critical .dial svg{animation:none}}
 .scope{display:flex;gap:26px;flex-wrap:wrap;margin:22px 0 26px}.scope div b{display:block;font:400 26px var(--display)}
 .scope div span{font-size:13px;color:var(--mute)}
 .dialbox{display:flex;flex-direction:column;align-items:center;gap:14px}
 .dial{position:relative;width:340px;height:340px}.dial svg{width:340px;height:340px;transform:rotate(-90deg);
-filter:drop-shadow(0 0 26px rgba(90,93,234,.45))}
+filter:drop-shadow(0 0 26px var(--lv,rgba(90,93,234,.45)))}
 .dial div{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.dial b{font:300 124px/1 var(--display);letter-spacing:-.04em}.dial span{color:var(--mute);font:500 12px var(--mono);
+.dial b{font:300 124px/1 var(--display);letter-spacing:-.04em;color:var(--lv,inherit)}.dial span{color:var(--mute);font:500 12px var(--mono);
 letter-spacing:.16em;text-transform:uppercase;margin-top:4px}
 .pill{display:inline-block;border-radius:99px;padding:5px 16px;font:500 12px var(--mono);text-transform:uppercase;
 letter-spacing:.14em;border:1px solid currentColor}
@@ -118,6 +126,16 @@ footer .logo{height:18px;opacity:.7}
 @media print{nav,.cta,.hero:before{display:none}.view{display:block}body{-webkit-print-color-adjust:exact;
 print-color-adjust:exact}}
 """
+
+DIAL_STOPS = {"critical": ("#ff9a73", "#ff4d5e", "#ff2d55"), "high": ("#ffd236", "#ff9a73", "#ff6568"),
+              "medium": ("#4ed0ff", "#ffd236", "#ffd236"), "low": ("#4ed0ff", "#5a5dea", "#ff9a73")}
+
+
+def _heat(points: int, top: int) -> str:
+    """Severity name for a driver: how full it is."""
+    share = points / top if top else 0
+    return "critical" if share >= .75 else "high" if share >= .5 else "medium" if share >= .25 else "low"
+
 
 SEV_COLOR = {"critical": "var(--crit)", "high": "var(--high)", "medium": "var(--med)", "low": "var(--low)"}
 
@@ -247,17 +265,19 @@ def to_html(doc: dict) -> str:
     sev = s["by_severity"]
     color = SEV_COLOR[risk["level"]]
     arc = 2 * 3.14159 * 150
+    stops = DIAL_STOPS[risk["level"]]
+    track = "#2a1014" if risk["level"] == "critical" else "#15151d"
     dial = (f'<div class="dial"><svg viewBox="0 0 340 340"><defs><linearGradient id="dg" x1="0" y1="0" x2="1" y2="1">'
-            f'<stop offset="0" stop-color="#4ed0ff"/><stop offset=".51" stop-color="#5a5dea"/>'
-            f'<stop offset="1" stop-color="#ff9a73"/></linearGradient></defs>'
-            f'<circle cx="170" cy="170" r="150" fill="none" stroke="#15151d" stroke-width="18"/>'
+            f'<stop offset="0" stop-color="{stops[0]}"/><stop offset=".51" stop-color="{stops[1]}"/>'
+            f'<stop offset="1" stop-color="{stops[2]}"/></linearGradient></defs>'
+            f'<circle cx="170" cy="170" r="150" fill="none" stroke="{track}" stroke-width="18"/>'
             f'<circle cx="170" cy="170" r="150" fill="none" stroke="url(#dg)" stroke-width="18" stroke-linecap="round" '
             f'stroke-dasharray="{arc * risk["score"] / 100:.1f} {arc:.1f}"/></svg>'
             f'<div><b>{_e(risk["score"])}</b><span>risk score of 100</span></div></div>')
     drivers = "".join(
         f'<a class="card driver" href="#{_e(d["view"])}"><h3>{_e(d["name"])}</h3>'
-        f'<b>{_e(d["points"])}<i> / {_e(d["max"])}</i></b>'
-        f'<div class="bar"><i style="width:{100 * d["points"] // d["max"]}%"></i></div><p>{_e(d["detail"])}</p></a>'
+        f'<b class="{_heat(d["points"], d["max"])}">{_e(d["points"])}<i> / {_e(d["max"])}</i></b>'
+        f'<div class="bar"><i class="bg-{_heat(d["points"], d["max"])}" style="width:{100 * d["points"] // d["max"]}%"></i></div><p>{_e(d["detail"])}</p></a>'
         for d in risk["drivers"])
     third = [k for k, v in doc.get("connectors", {}).items() if v.get("external")]
     critical_secrets = sum(v["distinct_values"] for v in s["by_rule"].values()
@@ -386,7 +406,7 @@ def to_html(doc: dict) -> str:
 <a class="cta" href="#agen">Close the gaps with Agen.co</a></nav>
 <main>
 <section id="overview">
-<div class="hero"><div>
+<div class="hero lvl-{_e(risk["level"])}"><div>
 <p class="eyebrow">AI usage risk assessment · {_e(doc["generated_at"][:10])}</p>
 <h1>Your AI risk is <em>{_e(risk["level"])}</em>.<br>{_e(level_line)}</h1>
 <p class="lead">AgenScan read what your people and their assistants sent to AI. It found
@@ -397,7 +417,7 @@ assistants access to your systems.</p>
 <div><b>{_num(t["records"])}</b><span>records scanned</span></div></div>
 <a class="cta" href="#actions">See what to do first</a> &nbsp; <a class="ghost" href="#findings">Open the findings</a>
 </div>
-<div class="dialbox">{dial}<span class="pill" style="color:{color}">{_e(risk["level"])} risk</span>
+<div class="dialbox">{dial}<span class="pill" style="color:{color};background:color-mix(in srgb,{color} 14%,transparent)">{_e(risk["level"])} risk</span>
 <a class="mute" style="font-size:13px" href="#coverage">How the score is built</a></div>
 </div>{warn}
 <div class="g4">{drivers}</div>
