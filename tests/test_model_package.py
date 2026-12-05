@@ -214,6 +214,28 @@ class BuildTests(Base):
         self.assertFalse((self.out / "stale.txt").exists())
         self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".out-")], [])
 
+    def test_rename_failure_restores_the_old_package(self):
+        self.build()
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        real = Path.rename
+
+        def flaky(path, target):
+            if "-new-" in path.name:
+                raise OSError("rename failed")
+            return real(path, target)
+
+        with mock.patch.object(Path, "rename", flaky):
+            with self.assertRaises(OSError):
+                self.build()
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["out", "src"])
+
+    def test_out_parent_is_created(self):
+        self.out = self.tmp / "deep" / "er" / "out"
+        self.build()
+        self.assertTrue((self.out / "MANIFEST.json").is_file())
+        self.assertEqual([p.name for p in self.out.parent.iterdir()], ["out"])
+
     def test_write_failure_leaves_the_old_package(self):
         self.build()
         before = {p.name: p.read_bytes() for p in self.out.iterdir()}
