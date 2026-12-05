@@ -1,0 +1,12 @@
+agenscan-model contains data derived from the following works.
+
+potion-base-8M
+  Copyright minishlab. MIT License.
+  https://huggingface.co/minishlab/potion-base-8M
+  Revision bf8b056651a2c21b8d2565580b8569da283cab23. The weights in this package are a
+  fine-tuned copy of this model.
+
+CUAD (Contract Understanding Atticus Dataset)
+  Copyright The Atticus Project. Licensed under CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/).
+  Contract text from CUAD was used in training and evaluation.

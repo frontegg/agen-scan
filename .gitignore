@@ -23,3 +23,7 @@ agenscan/brand/*.woff2
 /build/
 /dist/
 *.egg-info/
+
+# agenscan-model: the model files are built, never committed
+packaging/agenscan-model/agenscan_model/*
+!packaging/agenscan-model/agenscan_model/__init__.py
