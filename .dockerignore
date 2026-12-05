@@ -1,3 +1,7 @@
 *
 !agenscan
+!pyproject.toml
+!README.md
+!LICENSE
+!dist-local
 agenscan/**/__pycache__

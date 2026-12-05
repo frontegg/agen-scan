@@ -109,9 +109,9 @@ class ForensicTest(unittest.TestCase):
         export = fx.claude_export(self.tmp.name)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(["scan", "--claude-export", export, "--llm", "off", "--forensic",
+            self.assertEqual(main(["scan", "--claude-export", export, "--model", "off", "--forensic",
                                    "--pseudonymize-users", "--out", out]), 2)
-            self.assertEqual(main(["scan", "--claude-export", export, "--llm", "off", "--forensic", "--out", out]), 0)
+            self.assertEqual(main(["scan", "--claude-export", export, "--model", "off", "--forensic", "--out", out]), 0)
         self.assertTrue(os.path.isfile(os.path.join(out, "forensic", "index.html")))
         with open(os.path.join(out, "report.html"), encoding="utf-8") as fh:
             self.assertIn("forensic/index.html", fh.read())

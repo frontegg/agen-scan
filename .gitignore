@@ -24,6 +24,10 @@ agenscan/brand/*.woff2
 /dist/
 *.egg-info/
 
+# Local wheels for the Docker image (release smoke test); the folder itself stays
+dist-local/*
+!dist-local/.keep
+
 # agenscan-model: the model files are built, never committed
 packaging/agenscan-model/agenscan_model/*
 !packaging/agenscan-model/agenscan_model/__init__.py

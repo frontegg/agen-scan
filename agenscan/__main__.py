@@ -3,22 +3,52 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import math
 import os
 import re
 import sys
+import time
+import traceback
 
-from . import __version__, forensic, report, shape
-from .analyze import analyze
-from .llm import OllamaClassifier, OllamaError
+import agenscan
+from . import classifier, forensic, report, shape
+from .analyze import RULE_CATEGORIES, analyze
 from .records import InputError, ReadStats
 from .readers import claude_api_dump, claude_export, device_bundle
+from .rules import CATEGORIES, CREDENTIALS
 
-DEFAULT_MODEL = "qwen2.5:7b"
+REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
+OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
+PROGRESS_EVERY = 2_000  # user messages between two progress lines of the local model
+# The notice counts: categories that only the local model checks, and the rule categories that it also checks.
+MODEL_ONLY = len([c for c in CATEGORIES if c not in RULE_CATEGORIES])
+RULES_ONLY = len(RULE_CATEGORIES - {CREDENTIALS})
+
+
+def _version_text() -> str:
+    """The core version and, when the model is pinned and installed, its verified version and manifest hash."""
+    lines = [f"agen-scan {agenscan.__version__}"]
+    if classifier.PINNED_MANIFEST is not None and classifier.installed(None):
+        try:
+            manifest = classifier.verified_manifest(None)  # hashed against the pin; no numpy import
+            lines.append(f"agenscan-model {manifest['version']} (manifest {classifier.PINNED_MANIFEST[1][:12]})")
+        except classifier.ClassifierError as exc:
+            lines.append(f"agenscan-model: {exc}")
+    return "\n".join(lines)
+
+
+class _Version(argparse.Action):
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings, dest, nargs=0, default=default, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(_version_text())
+        parser.exit()
 
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agen-scan", description="Local risk assessment of AI assistant usage.")
-    p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--version", action=_Version, help="show the version of agen-scan and of the local model")
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("scan", help="scan one or more inputs and write the report")
     s.add_argument("--claude-export", action="append", default=[], metavar="PATH",
@@ -28,11 +58,10 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--device-bundles", action="append", default=[], metavar="DIR",
                    help="folder with bundles from the collector script")
     s.add_argument("--out", default="agen-scan-report", help="report folder (default: agen-scan-report)")
-    s.add_argument("--llm", choices=("ollama", "off"), default="ollama",
-                   help="local model classification (default: ollama)")
-    s.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
-    s.add_argument("--model", default=os.environ.get("AGEN_SCAN_MODEL", DEFAULT_MODEL))
-    s.add_argument("--llm-max", type=int, default=300, help="most conversations the model reads (default: 300)")
+    s.add_argument("--model", choices=("on", "off"), default=None,
+                   help="the local model (default: on when it is installed, else the rules only)")
+    s.add_argument("--model-dir", metavar="DIR", default=None,
+                   help="load the local model from this folder (turns the model on)")
     s.add_argument("--pseudonymize-users", action="store_true", help="replace user names with stable pseudonyms")
     s.add_argument("--forensic", action="store_true",
                    help="also write forensic pages (REPORT/forensic) that show each finding in its conversation. "
@@ -77,7 +106,88 @@ def _fetch(args) -> int:
     return 0
 
 
-def _scan(args) -> int:
+def _install_hint() -> str | None:
+    """How to install the local model (design §4.7). One rule, first match wins."""
+    if classifier.PINNED_MANIFEST is None:
+        return None
+    version = agenscan.__version__
+    if os.environ.get("AGEN_SCAN_WRAPPER") == "1":
+        package = ("-e packaging/agenscan-model" if ".dev" in version
+                   else f"'agenscan-model=={classifier.PINNED_MANIFEST[0]}'")
+        return ("a venv outside the clone: python3 -m venv ~/.venvs/agenscan && "
+                f"~/.venvs/agenscan/bin/pip install numpy {package}, then run "
+                'AGEN_SCAN_PYTHON=~/.venvs/agenscan/bin/python ./agen-scan (see "Local model" in README.md)')
+    if ".dev" in version:
+        return 'see "Local model" in README.md'
+    spec = f"'agenscan[model]=={version}'"
+    return f"pipx install --force {spec} (or uvx --from {spec} agen-scan)"
+
+
+class _Run:
+    """What main() needs to know when the scan stops with an error."""
+
+    def __init__(self, args):
+        self.args = args
+        self.loaded = False             # the local model loaded: its errors name --model off
+        self.stage = "reading the export"
+
+
+def _err(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def _choose_model(args, run: _Run):
+    """(classifier, model_reason) or an exit code (design §4.7). With --model off nothing of the model runs."""
+    if args.model == "off":
+        if args.model_dir is not None:
+            _err("error: --model-dir needs the local model. Remove --model off.")
+            return 2
+        return None, "off"
+    if classifier.PINNED_MANIFEST is None:  # a release without the model never looks for one
+        if args.model == "on" or args.model_dir is not None:
+            _err("error: this release has no local model. Use --model off.")
+            return 2
+        _err(f"this release has no local model: {MODEL_ONLY} categories not scanned, {RULES_ONLY} rules only.")
+        return None, "no_model_in_release"
+    hint = _install_hint()
+    try:
+        clf = classifier.load(args.model_dir)
+    except classifier.ModelNotInstalled:
+        if args.model == "on":
+            _err(f"error: the local model is not installed. Install it with: {hint}. Or use --model off.")
+            return 2
+        _err(f"local model not installed: {MODEL_ONLY} categories not scanned, {RULES_ONLY} rules only. "
+             f"Install it with: {hint}")
+        return None, "not_installed"
+    except classifier.ClassifierError as exc:
+        if str(exc).startswith("numpy:"):  # load() names numpy first when it cannot import it
+            _err(f"error: the local model cannot start: {exc}. Install numpy ({hint}), or use --model off.")
+        else:
+            _err(f"error: {exc}. Reinstall with {hint} (expected agenscan-model {classifier.PINNED_MANIFEST[0]}), "
+                 "check --model-dir, or use --model off.")
+        return 2
+    run.loaded = True
+    threads = os.environ.get(classifier.THREAD_VARS[0], "unset")
+    trusted = "trusted" if clf.threads_trusted else "not trusted"
+    blas = classifier.platform_info()["blas"] or "unknown"
+    _err(f"local model: agenscan-model {clf.version} (manifest {clf.manifest_sha256[:12]}) from {clf.folder}; "
+         f"threads {threads} ({trusted}); blas {blas}")
+    return clf, None
+
+
+def _progress_printer():
+    """`progress(done, total)` for analyze(): a line every PROGRESS_EVERY user messages, with the time left."""
+    every, start = PROGRESS_EVERY, time.monotonic()
+
+    def progress(done: int, total: int) -> None:
+        if done % every or done >= total:
+            return
+        left = (time.monotonic() - start) / done * (total - done)
+        _err(f"local model: {done:,} of {total:,} user messages, about {max(1, math.ceil(left / 60))} min left")
+    return progress
+
+
+def _scan(args, run: _Run) -> int:
     if not (args.claude_export or args.device_bundles or args.claude_api_dump):
         print("error: give at least one input (--claude-export, --claude-api-dump, --device-bundles)",
               file=sys.stderr)
@@ -86,6 +196,9 @@ def _scan(args) -> int:
         print("error: --forensic shows the conversations, so it cannot hide the users. "
               "Use one of --forensic and --pseudonymize-users.", file=sys.stderr)
         return 2
+    for name in OLD_ENV:
+        if os.environ.get(name):
+            _err(f"warning: {name} is no longer used (Ollama was removed in 1.0).")
     try:
         os.makedirs(args.out, exist_ok=True)
         probe = os.path.join(args.out, ".agen-scan-write-test")
@@ -95,11 +208,23 @@ def _scan(args) -> int:
     except OSError as exc:
         print(f"error: cannot write to the report folder {args.out}: {exc}", file=sys.stderr)
         return 2
+    # PR 8: egress.guard() starts here, before the model loads.
+    chosen = _choose_model(args, run)
+    if isinstance(chosen, int):
+        return chosen
+    clf, model_reason = chosen
+    if clf is not None:
+        classifier.lower_priority()
+        from .analyze import can_fire
+        if not can_fire(clf):
+            _err("local model: no category passed the quality check in this version; scoring skipped.")
+
+    read_start = time.monotonic()
     readers = [(claude_export.read, p, "claude_export") for p in args.claude_export]
     readers += [(device_bundle.read, p, "device_bundles") for p in args.device_bundles]
     if args.claude_api_dump:
         readers += [(claude_api_dump.read, p, "claude_api") for p in args.claude_api_dump]
-    streams, read_stats, inputs = [], {}, []
+    streams, read_stats, inputs, user_records = [], {}, [], 0
     for fn, path, label in readers:
         try:
             records, stats = fn(path)
@@ -113,25 +238,27 @@ def _scan(args) -> int:
                                             for w in read_stats[name]["warnings"]]
         inputs.append(name)
         streams.append(records)
+        user_records += stats.user_records
         print(f"read {name}: {stats.records} records, {stats.conversations} conversations, "
               f"{sum(stats.unrecognized.values())} unrecognized items", file=sys.stderr)
-    classifier = None
-    if args.llm == "ollama":
-        classifier = OllamaClassifier(args.ollama_url, args.model)
-        try:
-            classifier.check()
-        except OllamaError as exc:
-            print(f"error: {exc}\nUse --llm off to run the rules only.", file=sys.stderr)
-            return 3
-
-    def progress(i, n):
-        if i == 1 or i % 10 == 0 or i == n:
-            print(f"local model: {i}/{n} conversations", file=sys.stderr)
 
     records = itertools.chain(*streams)
     if args.forensic:
         records = list(records)          # the forensic pages read the records a second time
-    result = analyze(iter(records), classifier, args.llm_max, args.pseudonymize_users, progress)
+    read_seconds = time.monotonic() - read_start
+    run.stage = "scoring"
+    result = analyze(iter(records), clf, args.pseudonymize_users, _progress_printer() if clf else None,
+                     total=user_records, model_reason=model_reason)
+    model = result.model
+    model["seconds"]["read"] = round(read_seconds, 3)
+    model["model_dir_used"] = args.model_dir is not None
+    if model["errors"] and not model["scored"]:
+        first = next(iter(model["error_types"]))
+        _err(f"error: the local model could not score any message ({first}). Use --model off.")
+        return 2
+    if model["errors"] > model["user_records"] / 100:
+        _err(f"warning: the local model could not score {model['errors']:,} of {model['user_records']:,} user "
+             f"messages (first error: {next(iter(model['error_types']))}).")
     doc = report.build(result, read_stats, inputs, forensic=args.forensic)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
@@ -156,14 +283,84 @@ def _scan(args) -> int:
     return 0
 
 
+def _removed_option(argv: list) -> str | None:
+    """The first 0.1 option in a scan command line (checked before argparse, so it gets a migration message)."""
+    if not argv or argv[0] != "scan":
+        return None
+    for i, arg in enumerate(argv[1:], 1):
+        if arg == "--":
+            return None
+        name, eq, value = arg.partition("=")
+        if name in REMOVED_OPTIONS:
+            return name
+        if name == "--model":
+            if not eq:
+                value = argv[i + 1] if i + 1 < len(argv) else ""
+            if value and value not in ("on", "off"):
+                return f"--model {value}"
+    return None
+
+
+def _input_mb(args) -> str:
+    """The size of the inputs in MB, for the out-of-memory message."""
+    total = 0
+    for path in [*args.claude_export, *args.device_bundles, *args.claude_api_dump]:
+        try:
+            if os.path.isfile(path):
+                total += os.path.getsize(path)
+            else:
+                for folder, _, names in os.walk(path):
+                    total += sum(os.path.getsize(os.path.join(folder, n)) for n in names)
+        except OSError:
+            pass
+    return f"{total / (1024 * 1024):,.0f}"
+
+
+def _bug(exc: Exception, run: _Run) -> None:
+    """The exit-1 lines: class, module and frames; the message only with AGEN_SCAN_DEBUG=1 (it can hold prompt text)."""
+    frames = []
+    tb = exc.__traceback__
+    module = "<unknown>"
+    while tb is not None:
+        frames.append(tb)
+        spec = tb.tb_frame.f_globals.get("__spec__")  # `python -m agenscan` runs this file as __main__
+        name = getattr(spec, "name", None) or tb.tb_frame.f_globals.get("__name__", "")
+        if name == "agenscan" or name.startswith("agenscan."):
+            module = name
+        tb = tb.tb_next
+    off = " Use --model off to scan with the rules only." if run.loaded else ""
+    _err(f"error: {type(exc).__name__} in {module}. This is a bug: report it with the output of "
+         f"agen-scan --version.{off}")
+    if os.environ.get("AGEN_SCAN_DEBUG") == "1":
+        traceback.print_exception(exc, file=sys.stderr)
+        return
+    for tb in frames:
+        path = tb.tb_frame.f_code.co_filename
+        short = "/".join(path.replace(os.sep, "/").split("/")[-2:])
+        _err(f"  {short}:{tb.tb_lineno}")
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    removed = _removed_option(argv)
+    if removed:
+        _err(f"error: {removed} was removed in 1.0. Use --model on or --model off.")
+        return 2
     args = _parser().parse_args(argv)
     if args.command == "scan":
+        run = _Run(args)
         try:
-            return _scan(args)
+            return _scan(args, run)
         except KeyboardInterrupt:
             print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
             return 130
+        except MemoryError:
+            off = " Or use --model off." if run.loaded else ""
+            _err(f"error: out of memory while {run.stage} ({_input_mb(args)} MB). Use a machine with more RAM.{off}")
+            return 2
+        except Exception as exc:
+            _bug(exc, run)
+            return 1
     if args.command == "inspect":
         try:
             print(shape.describe(args.path))
