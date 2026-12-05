@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import asdict
 from html import escape
 
-from . import __version__
+from . import classifier as model_lib
 from .analyze import Result, file_id, risk_score, summarize
 from .branding import MODULES, SITE, font_css, logo
 from .remediation import CATEGORY_TITLES, build_plan, rule_title
@@ -155,14 +155,47 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return f'<div class="wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+NOT_SCANNED = {
+    "not_installed": "Not scanned. Install agenscan[model] for the local model.",
+    "off": "Not scanned. The local model was off (--model off).",
+    "no_model_in_release": "Not scanned. This release has no local model.",
+}
+NOT_COVERED = "Not covered in this version (the local model did not pass the quality check)."
+DISABLED = "Not checked in this version (turned off after release)."
+PARTIAL_MODEL = {"not_scanned": "not scanned", "not_covered": "not covered", "disabled": "not checked"}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n:,} {word}" + ("" if n == 1 else "s")
+
+
 def _state_copy(row: dict, model: dict) -> str:
-    """The sentence for a category row that has no finding. It never says "None found" for an unchecked row."""
-    if row["state"] == "none_found":
+    """The sentence for a category row (design §4.8, minimal copy). It never says "None found" for an unchecked row."""
+    state, detectors = row["state"], row["detectors"]
+    if state == "found":
+        which = [name for key, name in (("rule", "rules"), ("model", "local model")) if detectors.get(key) == "found"]
+        return f"{_plural(row['conversations'], 'conversation')} ({'both' if len(which) == 2 else which[0]})"
+    if state == "none_found":
         return "None found."
-    if row["state"] == "sampled":
-        return (f"Checked {model['classified']} of {model['eligible']} conversations. "
-                "None found in that sample.")
-    return "Not scanned. The local model was off."
+    if state == "partial":
+        return f"None found by the rules. Local model: {PARTIAL_MODEL[detectors['model']]}."
+    if state == "not_covered":
+        return NOT_COVERED
+    if state == "disabled":
+        return DISABLED
+    return NOT_SCANNED.get(row["reason"], NOT_SCANNED["off"])
+
+
+def _coverage_model(model: dict) -> str:
+    """The coverage line of the local model (design §4.8), or the not-scanned sentence."""
+    if not model["enabled"]:
+        return NOT_SCANNED.get(model["reason"], NOT_SCANNED["off"])
+    return (f"Local model {model_lib.MODEL_NAME}, agenscan-model {model['agenscan_model']} "
+            f"({model['gate_set']} check): {_plural(model['user_records'], 'user message')}: "
+            f"{model['scored']:,} scored, {model['empty']:,} with no readable text, "
+            f"{_plural(model['errors'], 'error')}; {model['cut']:,} cut (over {model_lib.MAX_CHUNKS} chunks or "
+            f"{model_lib.MAX_CHARS:,} characters). The local model does not read files, project documents or "
+            "tool results.")
 
 
 def _sev(s: str) -> str:
@@ -173,14 +206,14 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
           forensic: bool = False) -> dict:
     summary = summarize(result)
     plan = build_plan(summary, bool(result.mcp_servers))
+    from . import __version__  # read at run time
     model = result.model
     coverage = {
         "rules": f"{result.records} of {result.records} records that the readers returned (100%)",
-        "model": (f"{model['classified']} of {model['eligible']} eligible conversations"
-                  if model["enabled"] else "off"),
+        "model": _coverage_model(model),
     }
     return {
-        "tool": "agen-scan", "version": __version__,
+        "schema_version": 2, "tool": "agen-scan", "version": __version__,
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "inputs": inputs,
         "totals": {"records": result.records, "conversations": result.conversations, "users": result.users,
@@ -191,7 +224,8 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "mcp_servers": result.mcp_servers, "tools": dict(result.tools.most_common(50)),
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
-        "findings": [asdict(f) for f in result.findings],
+        # `top` is for the forensic page only: findings.json does not hold it.
+        "findings": [{k: v for k, v in asdict(f).items() if k != "top"} for f in result.findings],
         "html_findings_omitted": max(0, len(result.findings) - max_findings),
     }
 
@@ -325,7 +359,8 @@ def to_html(doc: dict) -> str:
             return (f'<div class="catrow"><div class="row">{title}'
                     f'<span class="mute">{_e(_state_copy(v, doc["model"]))}</span></div></div>')
         return (f'<div class="catrow"><div class="row">{title}'
-                f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users</span></div>'
+                f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users · '
+                f'{_e(_state_copy(v, doc["model"]))}</span></div>'
                 f'<div class="bar"><i class="bg-{_e(v["worst"])}" style="width:{max(2, 100 * v["findings"] // top_cat)}%"></i></div>'
                 f"</div>")
     cats = "".join(cat_row(k, v) for k, v in s["by_category"].items())
@@ -392,9 +427,11 @@ def to_html(doc: dict) -> str:
     if doc["totals"]["truncated_records"]:
         limits.append(f'{doc["totals"]["truncated_records"]} records were longer than the scan limit. '
                       "Only their first part was scanned.")
-    if doc["model"].get("context_overflow"):
-        limits.append(f'The local model did not see the whole text of {doc["model"]["context_overflow"]} '
-                      "conversations.")
+    cut = doc["model"].get("cut", 0)
+    if cut:
+        limits.append(f"{_plural(cut, 'user message')} {'was' if cut == 1 else 'were'} cut for the local model "
+                      f"(over {model_lib.MAX_CHUNKS} chunks or {model_lib.MAX_CHARS:,} characters). The local "
+                      "model did not read the text after the cut.")
     if doc.get("placeholders_ignored"):
         limits.append(f'{doc["placeholders_ignored"]} secret matches looked like documentation placeholders. '
                       "They are not counted.")
@@ -402,9 +439,8 @@ def to_html(doc: dict) -> str:
                    + "".join(f"<li>{_e(w)}</li>" for w in limits) + "</ul></div>") if limits else ""
     omitted = (f'<p class="mute">{_e(doc["html_findings_omitted"])} more findings are in findings.json.</p>'
                if doc["html_findings_omitted"] else "")
-    model_note = ("The local model was off. Only the rules ran." if not doc["model"]["enabled"] else
-                  f'Local model {_e(doc["model"]["model"])}: {_e(doc["coverage"]["model"])}. '
-                  f'Invalid answers rejected: {_e(doc["model"]["invalid"])}. Errors: {_e(doc["model"]["errors"])}.')
+    model_note = f'Local model: {_e(doc["coverage"]["model"])}' if not doc["model"]["enabled"] else \
+        _e(doc["coverage"]["model"])
     lab_note = ('<div class="note"><b>Forensic lab.</b> Each finding opens in its conversation: '
                 '<a href="forensic/index.html">forensic/index.html</a>. Tool calls with user, time and URL: '
                 '<a href="forensic/connectors.html">forensic/connectors.html</a>. Those pages hold prompt text '
@@ -519,7 +555,7 @@ def to_markdown(doc: dict) -> str:
              f"- Coverage, rules: {doc['coverage']['rules']}", f"- Coverage, local model: {doc['coverage']['model']}",
              "", "## Risk by category", "", "| Category | State | Worst | Conversations | Users |", "|---|---|---|---|---|"]
     for k, v in s["by_category"].items():
-        state = "Found" if v["state"] == "found" else _state_copy(v, doc["model"])
+        state = _state_copy(v, doc["model"])
         lines.append(f"| {CATEGORY_TITLES.get(k, k)} | {state} | {v['worst'] or '—'} | {v['conversations']} "
                      f"| {v['users']} |")
     lines += ["", "## Remediation plan", "", "| When | Area | Action |", "|---|---|---|"]

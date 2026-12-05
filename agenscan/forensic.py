@@ -256,10 +256,9 @@ def _index(findings: list[dict], conversations: int, labels: dict, groups: dict)
         recs = groups.get(key)
         if recs:
             model_rows.append([_e(recs[0].user), ", ".join(_e(CATEGORY_TITLES.get(f.category, f.category)) for f in items),
-                               _sev(items[0].severity),
                                f'<a href="c/{_e(file_id(*key))}.html">{_e((recs[0].title or "(no title)")[:80])}</a>'])
     model = ("<h2>Local model labels</h2><p class=\"mute\">Labels from the local model. Treat each one as a lead "
-             "to review.</p>" + _table(["User", "Labels", "Sensitivity", "Conversation"], model_rows)) if model_rows else ""
+             "to review.</p>" + _table(["User", "Labels", "Conversation"], model_rows)) if model_rows else ""
     body = ("<h1>Forensic lab</h1>"
             '<div class="warn"><b>These pages hold prompt text and clear secrets.</b> Keep the folder on this '
             "machine. Do not share it. The report beside it (report.html) is the file to share.</div>"

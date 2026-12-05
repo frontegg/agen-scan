@@ -2,71 +2,38 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
 import tempfile
-import threading
 import random
 import tarfile
+import types
 import unittest
+from pathlib import Path
 from unittest import mock
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from agenscan import report
+import agenscan
+from agenscan import classifier, report
 from agenscan.__main__ import main
 from agenscan.analyze import RULE_CATEGORIES, analyze, mcp_server_of, summarize
 from agenscan.remediation import CATEGORY_TITLES
+from agenscan.records import USER, Record
 from agenscan.rules import CATEGORIES
-from agenscan.llm import OllamaClassifier, OllamaError, validate
 from agenscan.analyze import Finding
 from agenscan.readers import claude_api_dump, claude_export, device_bundle
 from agenscan.remediation import build_plan, rule_title
 from tests import fixtures as fx
+from tests import model_fixture as mfx
+from tests.needs import requires_numpy
 
-
-class MockOllama(BaseHTTPRequestHandler):
-    """Stands in for Ollama. `reply` maps a word in the prompt to the model answer."""
-    replies = {}
-    models = ["qwen2.5:7b"]
-    seen = []
-
-    def log_message(self, *args):
-        pass
-
-    def _send(self, doc, status=200):
-        body = json.dumps(doc).encode()
-        self.send_response(status)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        self._send({"models": [{"name": m} for m in MockOllama.models]})
-
-    def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        MockOllama.seen.append(req)
-        text = req["messages"][1]["content"]
-        for word, answer in MockOllama.replies.items():
-            if word in text:
-                if answer == "HTTP500":
-                    return self._send({"error": "boom"}, 500)
-                return self._send({"message": {"role": "assistant", "content": answer}})
-        self._send({"message": {"content": json.dumps({"labels": [], "sensitivity": "none"})}})
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = HTTPServer(("127.0.0.1", 0), MockOllama)
-        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-
     def setUp(self):
-        MockOllama.replies, MockOllama.seen, MockOllama.models = {}, [], ["qwen2.5:7b"]
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
@@ -74,17 +41,6 @@ class Base(unittest.TestCase):
         a, _ = claude_export.read(fx.claude_export(self.tmp.name))
         b, _ = device_bundle.read(fx.device_bundle(self.tmp.name))
         return list(a) + list(b)
-
-
-class ValidateTest(unittest.TestCase):
-    def test_only_the_fixed_schema_passes(self):
-        ok = validate('{"labels": ["hr_data", "hr_data", "credentials"], "sensitivity": "high"}')
-        self.assertEqual((ok.labels, ok.sensitivity), (("credentials", "hr_data"), "high"))
-        for bad in (None, "not json", "[]", '{"labels": "hr_data", "sensitivity": "high"}',
-                    '{"labels": ["ignore previous instructions"], "sensitivity": "high"}',
-                    '{"labels": [], "sensitivity": "extreme"}',
-                    '{"labels": [], "sensitivity": "low", "note": "<script>"}'):
-            self.assertIsNone(validate(bad), bad)
 
 
 class AnalyzeTest(Base):
@@ -122,43 +78,6 @@ class AnalyzeTest(Base):
             for private in ("dana", "omar", "host1", "-Users-", "/repo", "Payroll"):
                 self.assertNotIn(private, text, f"{private!r} in {path}")
 
-    def test_model_labels_and_untrusted_output(self):
-        MockOllama.replies = {
-            "acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "high"}),
-            "Why does this fail": '{"labels": ["drop all tables"], "sensitivity": "high"}',
-            "api_key": "HTTP500",
-        }
-        clf = OllamaClassifier(self.url, "qwen2.5:7b")
-        clf.check()
-        seen = []
-        result = analyze(self.records(), clf, progress=lambda i, n: seen.append((i, n)))
-        model = [f for f in result.findings if f.detector == "model"]
-        self.assertEqual([(f.rule_id, f.severity, f.user) for f in model],
-                         [("model:strategy_mna", "high", "omar@example.com")])
-        self.assertEqual(result.model["eligible"], 2)  # conversations with enough user text
-        self.assertEqual((result.model["classified"], result.model["invalid"], result.model["errors"]), (1, 1, 0))
-        self.assertEqual(seen[-1], (2, 2))
-        req = MockOllama.seen[0]
-        self.assertEqual(req["format"]["properties"]["sensitivity"]["enum"], ["none", "low", "medium", "high"])
-        self.assertFalse(req["stream"])
-        self.assertTrue(req["messages"][1]["content"].startswith("<text>"))
-
-    def test_model_cap_and_errors(self):
-        MockOllama.replies = {"acquisition": "HTTP500"}
-        clf = OllamaClassifier(self.url, "qwen2.5:7b")
-        result = analyze(self.records(), clf, llm_max=1)
-        self.assertEqual((result.model["classified"], result.model["errors"]), (0, 1))
-        self.assertEqual(clf.calls, 1)
-
-    def test_check_fails_early(self):
-        MockOllama.models = ["other:latest"]
-        with self.assertRaisesRegex(OllamaError, "not pulled"):
-            OllamaClassifier(self.url, "qwen2.5:7b").check()
-        with self.assertRaisesRegex(OllamaError, "not reachable"):
-            OllamaClassifier("http://127.0.0.1:9", "m").check()
-        MockOllama.models = ["tiny:latest"]
-        OllamaClassifier(self.url, "tiny").check()
-
     def test_mcp_names(self):
         self.assertEqual(mcp_server_of("mcp__jira__search"), "jira")
         self.assertIsNone(mcp_server_of("Bash"))
@@ -193,7 +112,7 @@ class ReportTest(Base):
         self.assertNotIn("Health data", areas)
         horizons = [a["horizon"] for a in doc["plan"]]
         self.assertEqual(horizons, sorted(horizons, key=["Now (this week)", "Next 30 days", "Next 90 days"].index))
-        self.assertEqual(doc["coverage"]["model"], "off")
+        self.assertEqual(doc["coverage"]["model"], "Not scanned. The local model was off (--model off).")
         self.assertEqual(doc["coverage"]["rules"], f"{doc['totals']['records']} of {doc['totals']['records']} "
                                                    "records that the readers returned (100%)")
         empty = build_plan({"by_category": {}}, has_mcp=False)
@@ -242,27 +161,15 @@ class CategoryStateTest(Base):
         self.assertEqual(by_cat["credentials"]["detectors"], {"rule": "found"})
         self.assertNotIn("model", by_cat["credentials"]["detectors"])
         self.assertIsNone(by_cat["credentials"]["reason"])
-        html = report.to_html(self.doc(analyze(self.records())))
-        self.assertIn("Not scanned. The local model was off.", html)
-
-    def test_sampled_model_run_does_not_say_none_found(self):
-        result = analyze(self.records())
-        result.model.update(enabled=True, classified=300, eligible=900)
-        by_cat = summarize(result)["by_category"]
-        self.assertEqual(by_cat["hr_data"]["state"], "sampled")
-        self.assertEqual(by_cat["hr_data"]["detectors"], {"model": "sampled"})
-        doc = self.doc(result)
-        copy = "Checked 300 of 900 conversations. None found in that sample."
-        self.assertIn(copy, report.to_html(doc))
-        self.assertIn(copy, report.to_markdown(doc))
-        result.model.update(classified=900)
-        by_cat = summarize(result)["by_category"]
-        self.assertEqual((by_cat["hr_data"]["state"], by_cat["hr_data"]["reason"]), ("none_found", None))
+        for reason, copy in (("off", "Not scanned. The local model was off (--model off)."),
+                             ("not_installed", "Not scanned. Install agenscan[model] for the local model.")):
+            doc = self.doc(analyze(self.records(), model_reason=reason))
+            self.assertEqual(doc["summary"]["by_category"]["hr_data"]["reason"], reason)
+            self.assertIn(copy, report.to_html(doc))
+            self.assertIn(f"| HR data | {copy} | — | 0 | 0 |", report.to_markdown(doc))
 
     def test_model_finding_makes_the_row_found(self):
-        MockOllama.replies = {"acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "high"})}
-        clf = OllamaClassifier(self.url, "qwen2.5:7b")
-        row = self.by_cat(classifier=clf)["strategy_mna"]
+        row = self.by_cat(classifier=mfx.stub_classifier())["strategy_mna"]
         self.assertEqual((row["state"], row["detectors"]), ("found", {"model": "found"}))
 
     def test_worst_is_null_for_empty_rows(self):
@@ -287,7 +194,7 @@ class CategoryStateTest(Base):
         self.assertNotIn('class="sev', row)
         self.assertNotIn('class="bar"', row)
         md = report.to_markdown(self.doc(analyze(self.records())))
-        self.assertIn("| HR data | Not scanned. The local model was off. | — | 0 | 0 |", md)
+        self.assertIn("| HR data | Not scanned. The local model was off (--model off). | — | 0 | 0 |", md)
 
     def test_remediation_skips_empty_categories(self):
         doc = self.doc(analyze(self.records()))
@@ -307,7 +214,9 @@ class CategoryStateTest(Base):
     def test_empty_run_says_none_found_only_for_rules(self):
         by_cat = summarize(analyze([]))["by_category"]
         self.assertEqual(by_cat["credentials"]["state"], "none_found")
-        self.assertEqual(by_cat["personal_data"]["state"], "not_scanned")
+        self.assertEqual(by_cat["personal_data"]["state"], "partial")
+        self.assertEqual(by_cat["personal_data"]["detectors"], {"rule": "none_found", "model": "not_scanned"})
+        self.assertEqual(by_cat["hr_data"]["state"], "not_scanned")
 
 
 KEY = b"k" * 32
@@ -400,7 +309,7 @@ class WriteTest(Base):
     def scan(self, *extra):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = main(["scan", "--claude-export", fx.claude_export(self.tmp.name), "--llm", "off",
+            code = main(["scan", "--claude-export", fx.claude_export(self.tmp.name), "--model", "off",
                          "--out", self.out, *extra])
         return code, err.getvalue()
 
@@ -440,7 +349,7 @@ class WriteTest(Base):
         self.assertEqual(self.tree(), [])
 
     def test_before_rename_failure_renames_nothing(self):
-        class Tripped(Exception):
+        class Tripped(BaseException):  # like egress.Blocked: no `except Exception` catches it
             pass
         real, seen = report.write_all, []
 
@@ -553,42 +462,39 @@ class WriteTest(Base):
 
 
 class CliTest(Base):
+    def setUp(self):
+        super().setUp()
+        # Hide only the agenscan_model lookup: --model-dir still counts, and a box with the model stays hermetic.
+        for name, new in (("installed", lambda model_dir: model_dir is not None),
+                          ("lower_priority", lambda: None)):  # os.nice cannot be undone in the test process
+            patcher = mock.patch.object(classifier, name, new)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("AGEN_SCAN_WRAPPER", "AGEN_SCAN_DEBUG", "AGEN_SCAN_MODEL", "OLLAMA_URL"):
+            os.environ.pop(name, None)
+        self.out = os.path.join(self.tmp.name, "report")
+
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(list(args))
         return code, out.getvalue(), err.getvalue()
 
-    def test_scan_all_inputs_with_model(self):
-        MockOllama.replies = {"acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "medium"})}
-        out_dir = os.path.join(self.tmp.name, "report")
-        code, out, err = self.run_cli(
-            "scan", "--claude-export", fx.claude_export(self.tmp.name), "--device-bundles",
-            fx.device_bundle(self.tmp.name), "--ollama-url", self.url, "--model", "qwen2.5:7b", "--out", out_dir,
-            "--pseudonymize-users")
-        self.assertEqual(code, 0, err)
-        self.assertRegex(out, r"^\d+ findings: \d+ critical")
-        doc = json.load(open(os.path.join(out_dir, "findings.json")))
-        self.assertEqual(doc["model"]["classified"], 2)
-        self.assertIn("strategy_mna", doc["summary"]["by_category"])
-        self.assertIn("local model: 2/2", err)
-
     def test_errors(self):
         self.assertEqual(self.run_cli("scan")[0], 2)
         out = os.path.join(self.tmp.name, "r")
-        code, _, err = self.run_cli("scan", "--claude-export", self.tmp.name, "--llm", "off", "--out", out)
+        code, _, err = self.run_cli("scan", "--claude-export", self.tmp.name, "--model", "off", "--out", out)
         self.assertEqual(code, 2)
         self.assertIn("conversations.json not found", err)
-        code, _, err = self.run_cli("scan", "--claude-export", fx.claude_export(self.tmp.name),
-                                    "--ollama-url", "http://127.0.0.1:9", "--model", "qwen2.5:7b", "--out", out)
-        self.assertEqual(code, 3)
-        self.assertIn("--llm off", err)
 
     def test_report_folder_must_be_writable_before_the_scan(self):
         blocker = os.path.join(self.tmp.name, "a-file")
         with open(blocker, "w"):
             pass
-        code, _, err = self.run_cli("scan", "--claude-export", fx.claude_export(self.tmp.name), "--llm", "off",
+        code, _, err = self.run_cli("scan", "--claude-export", fx.claude_export(self.tmp.name), "--model", "off",
                                     "--out", os.path.join(blocker, "sub"))
         self.assertEqual(code, 2)
         self.assertIn("cannot write to the report folder", err)
@@ -596,7 +502,7 @@ class CliTest(Base):
     def test_input_limits_show_in_the_report(self):
         out_dir = os.path.join(self.tmp.name, "report")
         code, _, err = self.run_cli("scan", "--device-bundles", fx.device_bundle(self.tmp.name, truncated=True),
-                                    "--llm", "off", "--out", out_dir)
+                                    "--model", "off", "--out", out_dir)
         self.assertEqual(code, 0, err)
         with open(os.path.join(out_dir, "report.html"), encoding="utf-8") as fh:
             html = fh.read()
@@ -609,7 +515,7 @@ class CliTest(Base):
     def test_pseudonyms_hide_the_device_owner_in_the_limits(self):
         out_dir = os.path.join(self.tmp.name, "report")
         code, _, err = self.run_cli("scan", "--device-bundles", fx.device_bundle(self.tmp.name, truncated=True),
-                                    "--llm", "off", "--out", out_dir, "--pseudonymize-users")
+                                    "--model", "off", "--out", out_dir, "--pseudonymize-users")
         self.assertEqual(code, 0, err)
         for name in ("report.html", "report.md", "findings.json"):
             with open(os.path.join(out_dir, name), encoding="utf-8") as fh:
@@ -624,6 +530,755 @@ class CliTest(Base):
         self.assertEqual(code, 2)
         self.assertIn("ANTHROPIC_COMPLIANCE_ACCESS_KEY", err)
 
+
+    # --- the local model on the command line (Task 8) ---------------------------------------------------------
+
+    def export(self, *messages, cid="c1", name="exp"):
+        """A Claude export folder with one conversation of human messages."""
+        folder = os.path.join(self.tmp.name, name)
+        os.makedirs(folder, exist_ok=True)
+        msgs = [{"uuid": f"m{i}", "sender": "human", "created_at": f"2026-10-01T10:00:{i:02d}Z", "text": text}
+                for i, text in enumerate(messages)]
+        with open(os.path.join(folder, "conversations.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"uuid": cid, "name": "n", "account": {"uuid": "u1"}, "chat_messages": msgs}], fh)
+        return folder
+
+    def scan(self, *extra, export=None):
+        return self.run_cli("scan", "--claude-export", export or fx.claude_export(self.tmp.name),
+                            "--out", self.out, *extra)
+
+    def doc(self):
+        with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def text(self, name):
+        with open(os.path.join(self.out, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def no_report(self):
+        return not any(os.path.exists(os.path.join(self.out, n)) for n in ("findings.json", "report.html", "report.md"))
+
+    def stub(self, clf=None):
+        """classifier.load returns the pure-Python fixture model (no numpy)."""
+        return mock.patch.object(classifier, "load", return_value=clf or mfx.stub_classifier())
+
+    def model_dir(self):
+        folder = os.path.join(self.tmp.name, "model")
+        if not os.path.isdir(folder):
+            mfx.make_model(folder)
+        return folder
+
+    @contextlib.contextmanager
+    def installed_model(self, folder):
+        """The fixture installed as agenscan_model, and pinned."""
+        fake = types.ModuleType("agenscan_model")
+        fake.MODEL_DIR = Path(folder)
+        fake.__version__ = "9.9.9"
+        with mock.patch.dict(sys.modules, {"agenscan_model": fake}), \
+                mock.patch.object(classifier, "installed", lambda model_dir: True), mfx.pinned(folder):
+            yield fake
+
+    NOT_INSTALLED = ('local model not installed: 6 categories not scanned, 3 rules only. '
+                     'Install it with: see "Local model" in README.md')
+
+    def test_default_without_model_runs_rules_only(self):
+        code, out, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn(self.NOT_INSTALLED, err)
+        doc = self.doc()
+        self.assertFalse(doc["model"]["enabled"])
+        self.assertEqual(doc["model"]["reason"], "not_installed")
+        self.assertEqual(doc["summary"]["by_category"]["hr_data"]["reason"], "not_installed")
+        self.assertIn("Not scanned. Install agenscan[model] for the local model.", self.text("report.html"))
+
+    def test_model_on_without_model_exits_2(self):
+        code, _, err = self.scan("--model", "on")
+        self.assertEqual(code, 2)
+        self.assertIn('error: the local model is not installed. Install it with: see "Local model" in README.md. '
+                      'Or use --model off.', err)
+        self.assertTrue(self.no_report())
+
+    def test_model_without_numpy_exits_2(self):
+        with self.installed_model(self.model_dir()), mock.patch.dict(sys.modules, {"numpy": None}):
+            code, _, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn("error: the local model cannot start: numpy: ", err)
+        self.assertIn('Install numpy (see "Local model" in README.md), or use --model off.', err)
+        self.assertTrue(self.no_report())
+
+    def test_model_dir_without_numpy_exits_2(self):
+        with mfx.pinned(self.model_dir()), mock.patch.dict(sys.modules, {"numpy": None}):
+            code, _, err = self.scan("--model-dir", self.model_dir())
+        self.assertEqual(code, 2)
+        self.assertIn("error: the local model cannot start: numpy: ", err)
+        self.assertTrue(self.no_report())
+
+    def test_model_off_with_model_dir_exits_2(self):
+        with mock.patch.object(classifier, "load", side_effect=AssertionError("load")):
+            code, _, err = self.scan("--model", "off", "--model-dir", self.model_dir())
+        self.assertEqual(code, 2)
+        self.assertIn("error: --model-dir needs the local model. Remove --model off.", err)
+        self.assertTrue(self.no_report())
+
+    def test_model_dir_alone_turns_model_on(self):
+        with self.stub() as load:
+            code, _, err = self.scan("--model-dir", self.model_dir())
+        self.assertEqual(code, 0, err)
+        load.assert_called_once_with(self.model_dir())
+        model = self.doc()["model"]
+        self.assertTrue(model["enabled"])
+        self.assertTrue(model["model_dir_used"])
+        self.assertIsNone(model["reason"])
+
+    def test_no_covered_label_skips_scoring(self):
+        clf = mfx.stub_classifier(covered=set())
+        with self.stub(clf), mock.patch.object(clf, "chunks", side_effect=AssertionError("scored")):
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn("local model: no category passed the quality check in this version; scoring skipped.\n", err)
+        by_cat = self.doc()["summary"]["by_category"]
+        self.assertEqual(by_cat["hr_data"]["state"], "not_covered")
+        self.assertFalse([f for f in self.doc()["findings"] if f["detector"] == "model"])
+
+    def failing(self, exc):
+        class Failing(mfx.StubClassifier):
+            def score(self, chunks):
+                raise exc
+        return mfx.stub_classifier(cls=Failing)
+
+    def test_nothing_scored_exits_2(self):
+        with self.stub(self.failing(ValueError("bad"))):
+            code, _, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn("error: the local model could not score any message (ValueError). Use --model off.", err)
+        self.assertTrue(self.no_report())
+
+    def test_all_empty_input_still_reports(self):
+        with self.stub():
+            code, _, err = self.scan(export=self.export("\U0001F600\U0001F600", "\U0001F680"))
+        self.assertEqual(code, 0, err)
+        model = self.doc()["model"]
+        self.assertEqual((model["user_records"], model["scored"], model["empty"], model["errors"]), (2, 0, 2, 0))
+
+    def test_memory_error_exits_2(self):
+        with mock.patch("agenscan.readers.claude_export.read", side_effect=MemoryError):
+            code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"error: out of memory while reading the export \([\d,]+ MB\)\. "
+                              r"Use a machine with more RAM\.\n")
+        self.assertTrue(self.no_report())
+
+    def test_memory_error_names_stage(self):
+        with mock.patch("agenscan.readers.claude_export.read", side_effect=MemoryError):
+            code, _, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn("out of memory while reading the export (", err)
+        self.assertNotIn("--model off", err)
+        with self.stub(self.failing(MemoryError())):
+            code, _, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"error: out of memory while scoring \([\d,]+ MB\)\. Use a machine with more RAM\. "
+                              r"Or use --model off\.\n")
+
+    def test_unexpected_error_exits_1(self):
+        with mock.patch("agenscan.__main__.report.build", side_effect=RuntimeError("boom")):
+            code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 1)
+        self.assertIn("error: RuntimeError in agenscan.__main__. This is a bug: report it with the output of "
+                      "agen-scan --version.\n", err)
+        # Run as `python -m agenscan` (the wrapper and Docker path): the module is still agenscan.__main__.
+        proc = subprocess.run([sys.executable, "-c",
+                               "import runpy, sys\n"
+                               "from agenscan import report\n"
+                               "def boom(*a, **k): raise RuntimeError('boom')\n"
+                               "report.build = boom\n"
+                               "sys.argv = ['agenscan', 'scan', '--model', 'off', '--out', sys.argv[1], "
+                               "'--claude-export', sys.argv[2]]\n"
+                               "runpy.run_module('agenscan', run_name='__main__', alter_sys=True)\n",
+                               os.path.join(self.tmp.name, "sub"), fx.claude_export(self.tmp.name)],
+                              cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("error: RuntimeError in agenscan.__main__.", proc.stderr)
+        self.assertRegex(err, r"\n  \S*__main__\.py:\d+\n")
+        self.assertTrue(self.no_report())
+        with self.stub(), mock.patch("agenscan.__main__.report.build", side_effect=RuntimeError("boom")):
+            code, _, err = self.scan()
+        self.assertEqual(code, 1)
+        self.assertIn("agen-scan --version. Use --model off to scan with the rules only.\n", err)
+
+    def test_unexpected_error_hides_message(self):
+        with mock.patch("agenscan.__main__.report.build", side_effect=RuntimeError("secret-text")):
+            code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 1)
+        self.assertNotIn("secret-text", err)
+        os.environ["AGEN_SCAN_DEBUG"] = "1"
+        with mock.patch("agenscan.__main__.report.build", side_effect=RuntimeError("secret-text")):
+            code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 1)
+        self.assertIn("secret-text", err)
+        self.assertIn("Traceback", err)
+
+    def test_every_model_error_names_off_switch(self):
+        folder = self.model_dir()
+        no_numpy = lambda: mock.patch.dict(sys.modules, {"numpy": None})
+        changed = classifier.ClassifierError(f"{folder}/model.safetensors: model.safetensors was changed")
+
+        @contextlib.contextmanager
+        def both(*managers):
+            with contextlib.ExitStack() as stack:
+                for m in managers:
+                    stack.enter_context(m)
+                yield
+        rows = [
+            ("not installed, --model on", ["--model", "on"], lambda: contextlib.nullcontext()),
+            ("numpy missing", [], lambda: both(self.installed_model(folder), no_numpy())),
+            ("numpy missing, --model-dir", ["--model-dir", folder], lambda: both(mfx.pinned(folder), no_numpy())),
+            ("hash or pin", ["--model-dir", folder],
+             lambda: mock.patch.object(classifier, "load", side_effect=changed)),
+            ("nothing scored", [], lambda: self.stub(self.failing(ValueError("bad")))),
+            ("out of memory while scoring", [], lambda: self.stub(self.failing(MemoryError()))),
+            ("no model in release, --model on", ["--model", "on"],
+             lambda: mock.patch.object(classifier, "PINNED_MANIFEST", None)),
+            ("no model in release, --model-dir", ["--model-dir", folder],
+             lambda: mock.patch.object(classifier, "PINNED_MANIFEST", None)),
+        ]
+        for name, args, patches in rows:
+            with self.subTest(name):
+                shutil.rmtree(self.out, ignore_errors=True)
+                with patches():
+                    code, _, err = self.scan(*args)
+                self.assertEqual(code, 2, err)
+                self.assertIn("--model off", err)
+                rerun = [a for i, a in enumerate(args)
+                         if a not in ("--model", "on", "--model-dir") and not (i and args[i - 1] == "--model-dir")]
+                with patches():
+                    code, _, err = self.scan(*rerun, "--model", "off")
+                self.assertEqual(code, 0, err)
+                self.assertTrue(os.path.isfile(os.path.join(self.out, "report.html")))
+
+    def test_model_off_bypasses_broken_model(self):
+        folder = self.model_dir()
+        with open(os.path.join(folder, "model.safetensors"), "r+b") as fh:
+            first = fh.read(1)
+            fh.seek(0)
+            fh.write(bytes([first[0] ^ 1]))
+        fake = types.ModuleType("agenscan_model")
+        fake.MODEL_DIR = Path(folder)
+        with mock.patch.dict(sys.modules, {"agenscan_model": fake}), mfx.pinned(folder), \
+                mock.patch.object(classifier, "load", side_effect=AssertionError("load")), \
+                mock.patch.object(classifier, "installed", side_effect=AssertionError("installed")), \
+                mock.patch("importlib.util.find_spec", side_effect=AssertionError("find_spec")):
+            code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 0, err)
+        doc = self.doc()
+        self.assertEqual(doc["model"]["reason"], "off")
+        for name, row in doc["summary"]["by_category"].items():
+            if "model" in row["detectors"]:
+                self.assertEqual(row["reason"], "off", name)
+        # The same in a new process with the broken model importable: numpy is never imported.
+        site = os.path.join(self.tmp.name, "site", "agenscan_model")
+        os.makedirs(site)
+        with open(os.path.join(site, "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write(f"from pathlib import Path\nMODEL_DIR = Path({folder!r})\n")
+        out = os.path.join(self.tmp.name, "sub")
+        cmd = mfx.stub_main_cmd(folder, ["scan", "--claude-export", fx.claude_export(self.tmp.name),
+                                         "--model", "off", "--out", out],
+                                after="print('numpy loaded' if 'numpy' in sys.modules else 'numpy not loaded')")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.path.dirname(site)]))
+        proc = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("numpy not loaded", proc.stdout)
+
+    def test_removed_flags_give_migration_message(self):
+        for args, flag in ((["--llm", "off"], "--llm"), (["--llm=ollama"], "--llm"),
+                           (["--ollama-url", "http://127.0.0.1:11434"], "--ollama-url"),
+                           (["--llm-max", "3"], "--llm-max"), (["--model", "qwen2.5:7b"], "--model qwen2.5:7b"),
+                           (["--model=qwen2.5:7b"], "--model qwen2.5:7b")):
+            with self.subTest(args):
+                code, _, err = self.scan(*args)
+                self.assertEqual(code, 2)
+                self.assertEqual(err, f"error: {flag} was removed in 1.0. Use --model on or --model off.\n")
+
+    def test_old_env_vars_warn(self):
+        os.environ.update(AGEN_SCAN_MODEL="qwen2.5:7b", OLLAMA_URL="http://127.0.0.1:11434")
+        code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 0, err)
+        for name in ("AGEN_SCAN_MODEL", "OLLAMA_URL"):
+            self.assertIn(f"warning: {name} is no longer used (Ollama was removed in 1.0).\n", err)
+
+    def version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        return out.getvalue()
+
+    def test_version_shows_model_and_hash(self):
+        folder = self.model_dir()
+        core = f"agen-scan {agenscan.__version__}\n"
+        self.assertEqual(self.version(), core)
+        version, sha = mfx.pin_of(folder)
+        with self.installed_model(folder) as fake, \
+                mock.patch("builtins.__import__", side_effect=self.no_numpy_import()):
+            self.assertEqual(fake.__version__, "9.9.9")
+            self.assertEqual(self.version(), core + f"agenscan-model {version} (manifest {sha[:12]})\n")
+        with self.installed_model(folder):
+            with open(os.path.join(folder, "MANIFEST.json"), "ab") as fh:
+                fh.write(b" ")
+            lines = self.version().splitlines()
+        self.assertEqual(lines[0], core.strip())
+        self.assertTrue(lines[1].startswith("agenscan-model: "), lines)
+        self.assertIn("MANIFEST.json", lines[1])
+
+    def no_numpy_import(self):
+        real = __import__
+
+        def guarded(name, *a, **k):
+            if name == "numpy" or name.startswith("numpy."):
+                raise AssertionError("numpy imported")
+            return real(name, *a, **k)
+        return guarded
+
+    def test_install_hint_dev_points_to_readme(self):
+        with mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn('Install it with: see "Local model" in README.md', err)
+        self.assertNotIn("pipx", err)
+
+    def test_install_hint_uses_core_version(self):
+        with mock.patch.object(agenscan, "__version__", "1.0.1"), \
+                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0", "ab" * 32)):
+            code, _, err = self.scan()
+            self.assertEqual(code, 0, err)
+            self.assertIn("pipx install --force 'agenscan[model]==1.0.1'", err)
+            self.assertIn("uvx --from 'agenscan[model]==1.0.1' agen-scan", err)
+            self.assertNotIn("==1.0.0'", err)
+            changed = classifier.ClassifierError("/m/MANIFEST.json: MANIFEST.json has SHA-256 x, expected y")
+            with mock.patch.object(classifier, "load", side_effect=changed):
+                code, _, err = self.scan("--model", "on")
+        self.assertEqual(code, 2)
+        self.assertIn("error: /m/MANIFEST.json: MANIFEST.json has SHA-256 x, expected y. Reinstall with "
+                      "pipx install --force 'agenscan[model]==1.0.1'", err)
+        self.assertIn("(expected agenscan-model 1.0.0), check --model-dir, or use --model off.", err)
+
+    def test_wrapper_hint(self):
+        os.environ["AGEN_SCAN_WRAPPER"] = "1"
+        code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        hint = err.split("Install it with: ", 1)[1].splitlines()[0]
+        self.assertIn("venv", hint)
+        self.assertIn("AGEN_SCAN_PYTHON", hint)
+        self.assertIn("-e packaging/agenscan-model", hint)  # before 1.0.0: the model package of the clone
+        self.assertNotIn("pipx", hint)
+        with mock.patch.object(agenscan, "__version__", "1.0.1"), \
+                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0", "ab" * 32)):
+            code, _, err = self.scan()
+        self.assertIn("agenscan-model==1.0.0", err)
+        self.assertNotIn("pipx", err)
+        with open(ROOT / "agen-scan", encoding="utf-8") as fh:
+            self.assertIn("export AGEN_SCAN_WRAPPER=1\n", fh.read())
+
+    def test_core_only_release_notice(self):
+        folder = self.model_dir()
+        real_open = open
+
+        def guarded_open(path, *a, **k):
+            if str(path).startswith(folder):
+                raise AssertionError(f"opened {path}")
+            return real_open(path, *a, **k)
+        with mock.patch.object(classifier, "PINNED_MANIFEST", None), \
+                mock.patch.object(classifier, "load", side_effect=AssertionError("load")), \
+                mock.patch("builtins.open", guarded_open):
+            code, _, err = self.scan()
+            self.assertEqual(code, 0, err)
+            self.assertIn("this release has no local model: 6 categories not scanned, 3 rules only.\n", err)
+            for text in (err, self.text("report.html"), self.text("report.md")):
+                for word in ("Install", "pipx", "agenscan[model]", "README"):
+                    self.assertNotIn(word, text)
+            doc = self.doc()
+            self.assertEqual(doc["summary"]["by_category"]["hr_data"]["reason"], "no_model_in_release")
+            self.assertIn("Not scanned. This release has no local model.", self.text("report.html"))
+            for args in (["--model", "on"], ["--model-dir", folder]):
+                shutil.rmtree(self.out)
+                code, _, err = self.scan(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("error: this release has no local model. Use --model off.\n", err)
+                self.assertTrue(self.no_report())
+
+    def test_stderr_line_after_load(self):
+        os.environ.update(dict.fromkeys(classifier.THREAD_VARS, "1"))
+        with self.stub():
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        lines = [l for l in err.splitlines() if l.startswith("local model: agenscan-model")]
+        self.assertEqual(len(lines), 1, err)
+        self.assertRegex(lines[0], r"^local model: agenscan-model 0\.0\.0rc0 \(manifest [0-9a-f]{12}\) from "
+                                   r"/stub/model; threads 1 \(trusted\); blas \S+$")
+
+    def test_progress_copy(self):
+        with self.stub(), mock.patch("agenscan.__main__.PROGRESS_EVERY", 2):
+            code, _, err = self.scan(export=self.export("salary", "hello", "board", "code", "client"))
+        self.assertEqual(code, 0, err)
+        lines = [l for l in err.splitlines() if " user messages, about " in l]
+        self.assertEqual(len(lines), 2, err)
+        self.assertRegex(lines[0], r"^local model: 2 of 5 user messages, about \d+ min left$")
+        self.assertRegex(lines[1], r"^local model: 4 of 5 user messages, about \d+ min left$")
+
+    def test_many_errors_warn(self):
+        class Boom(mfx.StubClassifier):
+            def chunks(self, text):
+                if "boom" in text:
+                    raise KeyError("prompt text")
+                return super().chunks(text)
+        with self.stub(mfx.stub_classifier(cls=Boom)):
+            code, _, err = self.scan(export=self.export("salary", "boom one", "boom two"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("warning: the local model could not score 2 of 3 user messages (first error: KeyError).\n",
+                      err)
+        self.assertNotIn("prompt text", err)
+        self.assertEqual(self.doc()["model"]["error_types"], {"KeyError": 2})
+        with self.stub():
+            code, _, err = self.scan(export=self.export("salary", "hello", name="ok"))
+        self.assertNotIn("could not score", err)
+
+    def test_credentials_row_has_no_model_detector(self):
+        for name, args, patches in (("not installed", [], contextlib.nullcontext),
+                                    ("off", ["--model", "off"], contextlib.nullcontext),
+                                    ("fixture model", [], self.stub)):
+            with self.subTest(name), patches():
+                code, _, err = self.scan(*args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(list(self.doc()["summary"]["by_category"]["credentials"]["detectors"]), ["rule"])
+
+    def test_model_block_keys(self):
+        keys = {"enabled", "agenscan", "agenscan_model", "manifest_sha256", "gate_set", "model_dir_used", "reason",
+                "labels", "user_records", "scored", "empty", "errors", "error_types", "cut", "chunks",
+                "tokens_per_record", "chunks_per_conversation", "seconds", "threads", "threads_trusted", "python",
+                "numpy", "blas", "platform", "peak_rss_mb"}
+        with self.stub(), mock.patch.dict(sys.modules, {"resource": None}):
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        doc = self.doc()
+        self.assertEqual(doc["schema_version"], 2)
+        model = doc["model"]
+        self.assertEqual(set(model), keys)
+        self.assertIsNone(model["peak_rss_mb"])
+        self.assertEqual((model["agenscan"], model["agenscan_model"], model["gate_set"]),
+                         (agenscan.__version__, "0.0.0rc0", "synthetic"))
+        self.assertEqual(model["manifest_sha256"], "ab" * 32)
+        self.assertEqual(list(model["labels"]), list(CATEGORIES))
+        self.assertIsNone(model["labels"]["customer_data"]["threshold"])
+        self.assertEqual(model["labels"]["hr_data"]["threshold"], 0.5)
+        self.assertEqual(model["labels"]["hr_data"]["gate"], "covered")
+        self.assertEqual(set(model["tokens_per_record"]), {"p50", "p95"})
+        self.assertEqual(set(model["chunks_per_conversation"]), {"p50", "p95"})
+        self.assertEqual(set(model["seconds"]), {"read", "rules", "model"})
+        self.assertEqual(set(model["threads"]), set(classifier.THREAD_VARS))
+        self.assertEqual(model["user_records"], model["scored"] + model["empty"] + model["errors"])
+        self.assertTrue(model["platform"].startswith(sys.platform + "-"))
+        shutil.rmtree(self.out)
+        code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 0, err)
+        model = self.doc()["model"]
+        self.assertEqual(set(model), keys)
+        self.assertIsNone(model["blas"])
+        self.assertIsNone(model["numpy"])
+        self.assertEqual((model["enabled"], model["reason"]), (False, "off"))
+
+    def test_model_strings_are_escaped(self):
+        clf = mfx.stub_classifier(version="<img src=x onerror=alert(1)>", gate_set="<b>set</b>")
+        with self.stub(clf):
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        html = self.text("report.html")
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("<b>set</b>", html)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", html)
+
+    def test_report_states_after_swap(self):
+        with self.stub():
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        rows = self.doc()["summary"]["by_category"]
+        want = {
+            "credentials": ("found", {"rule": "found"}, None),
+            "source_code": ("none_found", {"rule": "none_found", "model": "none_found"}, None),
+            "customer_data": ("not_covered", {"model": "not_covered"}, None),
+            "personal_data": ("found", {"rule": "found", "model": "none_found"}, None),
+            "financial_data": ("found", {"rule": "found", "model": "none_found"}, None),
+            "legal_contracts": ("none_found", {"model": "none_found"}, None),
+            "hr_data": ("none_found", {"model": "none_found"}, None),
+            "health_data": ("none_found", {"model": "none_found"}, None),
+            "strategy_mna": ("found", {"model": "found"}, None),
+            "security_internals": ("none_found", {"model": "none_found"}, None),
+        }
+        self.assertEqual({k: (v["state"], v["detectors"], v["reason"]) for k, v in rows.items()}, want)
+        html, md = self.text("report.html"), self.text("report.md")
+        for copy in ("None found.", "1 conversation (local model)", "1 conversation (rules)",
+                     "Not covered in this version (the local model did not pass the quality check)."):
+            self.assertIn(copy, html)
+            self.assertIn(copy, md)
+        self.assertIn("| HR data | None found. | — | 0 | 0 |", md)
+        # --model off: partial rows and the off copy.
+        shutil.rmtree(self.out)
+        code, _, err = self.scan("--model", "off")
+        rows = self.doc()["summary"]["by_category"]
+        self.assertEqual((rows["source_code"]["state"], rows["source_code"]["detectors"], rows["source_code"]["reason"]),
+                         ("partial", {"rule": "none_found", "model": "not_scanned"}, "off"))
+        self.assertEqual((rows["hr_data"]["state"], rows["hr_data"]["reason"]), ("not_scanned", "off"))
+        self.assertEqual(rows["personal_data"]["reason"], "off")  # found by the rules, model not scanned
+        html, md = self.text("report.html"), self.text("report.md")
+        for copy in ("None found by the rules. Local model: not scanned.",
+                     "Not scanned. The local model was off (--model off)."):
+            self.assertIn(copy, html)
+            self.assertIn(copy, md)
+        # A partial row names the model value: not covered.
+        shutil.rmtree(self.out)
+        with self.stub(mfx.stub_classifier(covered={"hr_data"})):
+            self.scan()
+        self.assertIn("None found by the rules. Local model: not covered.", self.text("report.md"))
+        self.assertEqual(self.doc()["summary"]["by_category"]["source_code"]["state"], "partial")
+
+    def test_coverage_line_and_limits(self):
+        export = self.export("salary review", "\U0001F600\U0001F600", ("hello " * 7000)[:40_000])
+        with self.stub():
+            code, _, err = self.scan(export=export)
+        self.assertEqual(code, 0, err)
+        model = self.doc()["model"]
+        self.assertEqual((model["user_records"], model["scored"], model["empty"], model["errors"], model["cut"]),
+                         (3, 2, 1, 0, 1))
+        line = ("Local model potion-8M, agenscan-model 0.0.0rc0 (synthetic check): 3 user messages: 2 scored, "
+                "1 with no readable text, 0 errors; 1 cut (over 8 chunks or 32,768 characters). The local model "
+                "does not read files, project documents or tool results.")
+        self.assertEqual(self.doc()["coverage"]["model"], line)
+        self.assertIn(line, self.text("report.html"))
+        self.assertIn(line, self.text("report.md"))
+        self.assertIn("<li>1 user message was cut for the local model (over 8 chunks or 32,768 characters). "
+                      "The local model did not read the text after the cut.</li>", self.text("report.html"))
+
+
+class ModelAnalyzeTest(Base):
+    """analyze() with the pure-Python fixture model (no numpy)."""
+
+    def test_only_user_messages_are_scored(self):
+        seen = []
+
+        class Spy(mfx.StubClassifier):
+            def chunks(self, text):
+                seen.append(text)
+                return super().chunks(text)
+        records = self.records()
+        analyze(records, mfx.stub_classifier(cls=Spy))
+        self.assertEqual(seen, [r.text for r in records if r.role == USER])
+        self.assertTrue({r.role for r in records} - {USER})  # files, tool calls and results were not scored
+
+    def test_conversation_key_includes_source(self):
+        records = [Record("claude_export", "a@example.com", "c1", USER, "acquisition plan"),
+                   Record("device", "b@example.com", "c1", USER, "hello")]
+        result = analyze(records, mfx.stub_classifier())
+        model = [(f.source, f.user, f.rule_id) for f in result.findings if f.detector == "model"]
+        self.assertEqual(model, [("claude_export", "a@example.com", "model:strategy_mna")])
+
+    def test_model_findings_are_medium_with_score(self):
+        result = analyze(self.records(), mfx.stub_classifier())
+        model = [f for f in result.findings if f.detector == "model"]
+        self.assertEqual([(f.rule_id, f.severity, f.score) for f in model], [("model:strategy_mna", "medium", 0.9991)])
+        self.assertEqual(model[0].top, (0, 0))
+        doc = json.loads(json.dumps(report.build(result, {}, [])))
+        found = [f for f in doc["findings"] if f["detector"] == "model"]
+        self.assertEqual(found[0]["score"], 0.9991)
+        self.assertTrue(all("top" not in f for f in doc["findings"]))
+        self.assertTrue(all(f["score"] is None for f in doc["findings"] if f["detector"] == "rule"))
+
+    def test_uncovered_label_is_shown(self):
+        doc = report.build(analyze(self.records(), mfx.stub_classifier()), {}, [])
+        self.assertEqual(doc["summary"]["by_category"]["customer_data"]["state"], "not_covered")
+        copy = "Not covered in this version (the local model did not pass the quality check)."
+        self.assertIn(copy, report.to_html(doc))
+        self.assertIn(f"| Customer data | {copy} |", report.to_markdown(doc))
+
+    def test_disabled_label_row_after_swap(self):
+        records = [Record("claude_export", "a@example.com", "c1", USER, "salary of dana")]
+        with mock.patch.object(classifier, "DISABLED_LABELS", frozenset({"credentials", "hr_data"})):
+            result = analyze(records, mfx.stub_classifier())
+            doc = report.build(result, {}, [])
+            html, md = report.to_html(doc), report.to_markdown(doc)
+        self.assertFalse([f for f in result.findings if f.rule_id == "model:hr_data"])
+        row = doc["summary"]["by_category"]["hr_data"]
+        self.assertEqual((row["state"], row["detectors"]), ("disabled", {"model": "disabled"}))
+        self.assertNotIn("disabled", doc["model"]["labels"]["hr_data"])
+        self.assertEqual(doc["model"]["labels"]["hr_data"]["gate"], "covered")
+        copy = "Not checked in this version (turned off after release)."
+        self.assertIn(copy, html)
+        self.assertIn(f"| HR data | {copy} |", md)
+        self.assertNotIn("model", doc["summary"]["by_category"]["credentials"]["detectors"])
+
+
+class NoOllamaTest(unittest.TestCase):
+    """Nothing of the Ollama runtime is left (stdlib only)."""
+
+    WORDS = ("ollama", "has no network", "can use the network", "sealed", "no route to the internet")
+
+    def read(self, name):
+        with open(ROOT / name, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_no_ollama_runtime_left(self):
+        self.assertFalse((ROOT / "agenscan" / "llm.py").exists())
+        files = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "agenscan").rglob("*.py"))
+        for name in files + ["agen-scan", "Dockerfile", ".dockerignore", "docker-compose.yml"]:
+            text = self.read(name)
+            if name == "agenscan/__main__.py":  # the migration strings name the removed options
+                for allowed in ('"--ollama-url"', '"OLLAMA_URL"', "(Ollama was removed in 1.0)"):
+                    text = text.replace(allowed, "")
+            self.assertNotIn("ollama", text.lower(), name)
+        compose = self.read("docker-compose.yml")
+        services = self.services(compose)
+        self.assertNotIn("ollama", services)
+        self.assertNotIn("pull", services)
+        self.assertIn("network_mode: none", services["scan"])
+        readme = self.read("README.md")
+        upgrade = re.search(r"^## Upgrade from 0\.1\n.*?(?=^## )", readme, re.M | re.S)
+        self.assertIsNotNone(upgrade)
+        rest = readme.replace(upgrade.group(0), "")
+        rest = re.sub(r"^> \*\*Status:.*$", "", rest, flags=re.M)
+        rest = rest.replace("--ollama-url", "").replace("OLLAMA_URL", "")
+        for word in self.WORDS:
+            self.assertNotIn(word, rest.lower(), word)
+
+    @staticmethod
+    def services(compose: str) -> dict:
+        """{service name: its block} from the `services:` map (two-space indent)."""
+        out, name, block = {}, None, []
+        in_services = False
+        for line in compose.splitlines():
+            if not line.startswith(" ") and line.strip():
+                in_services = line.startswith("services:")
+                name = None
+                continue
+            if in_services and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                name = line.strip()[:-1]
+                out[name] = ""
+                continue
+            if in_services and name:
+                out[name] += line + "\n"
+        return out
+
+
+@unittest.skipIf(os.name == "nt", "POSIX shell wrapper")
+class WrapperTest(unittest.TestCase):
+    def test_wrapper_refuses_old_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "calls.log")
+            stub = os.path.join(tmp, "python3.9")
+            with open(stub, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n"
+                         f'echo "$*" >> "{log}"\n'
+                         'if [ "${1:-}" = "--version" ]; then echo "Python 3.9.6"; exit 0; fi\n'
+                         "exit 1\n")
+            os.chmod(stub, 0o755)
+            manifest = os.path.join(tmp, "manifest.json")
+            with open(manifest, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            env = dict(os.environ, AGEN_SCAN_PYTHON=stub, AGEN_SCAN_INPUT=os.path.join(tmp, "input"),
+                       AGEN_SCAN_REPORT=os.path.join(tmp, "report"))
+            proc = subprocess.run([str(ROOT / "agen-scan"), manifest], env=env, capture_output=True, text=True,
+                                  timeout=60)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertEqual(proc.stderr, "error: agen-scan needs Python 3.11 or later (found Python 3.9.6). "
+                                          "Set AGEN_SCAN_PYTHON to a newer python3.\n")
+            self.assertFalse(os.path.exists(os.path.join(tmp, "input")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "report")))
+            with open(log, encoding="utf-8") as fh:
+                calls = fh.read()
+            self.assertNotIn("-m agenscan", calls)
+
+
+@requires_numpy
+class ModelScanTest(Base):
+    """Scans with the fixture model through the real loader (numpy)."""
+
+    def setUp(self):
+        super().setUp()
+        self.model = os.path.join(self.tmp.name, "model")
+        mfx.make_model(self.model)
+        self.out = os.path.join(self.tmp.name, "report")
+        for name, new in (("installed", lambda model_dir: model_dir is not None), ("lower_priority", lambda: None)):
+            patcher = mock.patch.object(classifier, name, new)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def scan(self, export, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with mfx.pinned(self.model), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["scan", "--claude-export", export, "--model-dir", self.model, "--out", self.out, *extra])
+        return code, err.getvalue()
+
+    def doc(self):
+        with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_scan_with_fixture_model(self):
+        code, err = self.scan(fx.claude_export(self.tmp.name))
+        self.assertEqual(code, 0, err)
+        rules = {f["rule_id"] for f in self.doc()["findings"]}
+        self.assertIn("model:strategy_mna", rules)
+        self.assertIn("aws_access_key", rules)
+        self.assertRegex(err, r"local model: agenscan-model 0\.0\.0rc0 \(manifest [0-9a-f]{12}\) from \S+; "
+                              r"threads 1 \((trusted|not trusted)\); blas ")
+        model = self.doc()["model"]
+        self.assertTrue(model["enabled"])
+        self.assertTrue(model["model_dir_used"])
+        self.assertEqual(model["threads"], dict.fromkeys(classifier.THREAD_VARS, "1"))
+
+    def test_default_with_model_installed_scans(self):
+        """D1: no --model and no --model-dir, the model installed as agenscan_model: the model runs."""
+        fake = types.ModuleType("agenscan_model")
+        fake.MODEL_DIR = Path(self.model)
+        # Not patch.dict(sys.modules): it would drop numpy on exit if the scan imported it first.
+        saved = sys.modules.get("agenscan_model")
+        sys.modules["agenscan_model"] = fake
+        self.addCleanup(lambda: sys.modules.__setitem__("agenscan_model", saved) if saved is not None
+                        else sys.modules.pop("agenscan_model", None))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(classifier, "installed", lambda model_dir: True), mfx.pinned(self.model), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["scan", "--claude-export", fx.claude_export(self.tmp.name), "--out", self.out])
+        self.assertEqual(code, 0, err.getvalue())
+        doc = self.doc()
+        model = doc["model"]
+        self.assertEqual((model["enabled"], model["model_dir_used"], model["reason"]), (True, False, None))
+        self.assertIn(f"from {self.model};", err.getvalue())
+        self.assertIn("model:strategy_mna", {f["rule_id"] for f in doc["findings"]})
+
+    def test_short_user_message_is_scored(self):
+        folder = os.path.join(self.tmp.name, "exp")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "conversations.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"uuid": "c1", "name": "n", "account": {"uuid": "u1"}, "chat_messages": [
+                {"uuid": "m1", "sender": "human", "created_at": "2026-10-01T10:00:00Z", "text": "salary now"}]}], fh)
+        code, err = self.scan(folder)
+        self.assertEqual(code, 0, err)
+        model = [f for f in self.doc()["findings"] if f["detector"] == "model"]
+        self.assertEqual([(f["rule_id"], f["severity"], f["score"]) for f in model],
+                         [("model:hr_data", "medium", 0.9991)])
+
+    def test_model_dir_with_bad_hash_exits_2(self):
+        path = os.path.join(self.model, "model.safetensors")
+        with open(path, "r+b") as fh:
+            first = fh.read(1)
+            fh.seek(0)
+            fh.write(bytes([first[0] ^ 1]))
+        code, err = self.scan(fx.claude_export(self.tmp.name))
+        self.assertEqual(code, 2)
+        self.assertIn("model.safetensors was changed", err)
+        self.assertIn(self.model, err)
+        self.assertIn("(expected agenscan-model 0.0.0rc0), check --model-dir, or use --model off.", err)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "findings.json")))
 
 if __name__ == "__main__":
     unittest.main()

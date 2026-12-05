@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import struct
 import sys
 import tempfile
@@ -20,6 +21,7 @@ from unittest import mock
 
 from agenscan import classifier
 from agenscan.rules import CATEGORIES
+from agenscan.wordpiece import WordPiece
 from training import safetensors_io
 from training.build_model_package import GATE_KEYS, VERSION_NAMES, build_model_package
 
@@ -172,11 +174,53 @@ def pinned(folder):
         yield
 
 
-def stub_main_cmd(folder, argv) -> list[str]:
-    """A command that runs agen-scan's main(argv) with PINNED_MANIFEST set to the fixture."""
+def stub_main_cmd(folder, argv, after: str = "") -> list[str]:
+    """A command that runs agen-scan's main(argv) with PINNED_MANIFEST set to the fixture.
+
+    `after` is Python code that runs after main() returns and before the exit (its exit code is `code`)."""
     code = ("import sys\n"
             "from agenscan import classifier\n"
             f"classifier.PINNED_MANIFEST = {pin_of(folder)!r}\n"
             "import agenscan.__main__\n"
-            f"sys.exit(agenscan.__main__.main({list(argv)!r}))\n")
+            f"code = agenscan.__main__.main({list(argv)!r})\n"
+            f"{after}\n"
+            "sys.exit(code)\n")
     return [sys.executable, "-c", code]
+
+
+class StubClassifier(classifier.Classifier):
+    """The fixture model with its forward pass in pure Python, so a test needs no numpy.
+
+    The maths is the one of Classifier.score() for the fixture: mean of the embedding rows, L2-normalize,
+    the identity hidden layer with ReLU, then the output layer and sigmoid, rounded to 4 decimals."""
+
+    def score(self, chunks):
+        rows = []
+        table = embeddings()
+        for ids in chunks:
+            if not ids:
+                raise ValueError("empty chunk")
+            x = [sum(table[i][d] for i in ids) / len(ids) for d in range(DIM)]
+            norm = max(math.sqrt(sum(v * v for v in x)), 1e-12)
+            hidden = [max(v / norm, 0.0) for v in x]
+            row = []
+            for name in CATEGORIES:
+                z = BIAS + (WEIGHT * hidden[AXIS_LABELS.index(name)] if name in AXIS_LABELS else 0.0)
+                row.append(round(1.0 / (1.0 + math.exp(-z)), 4))
+            rows.append(row)
+        return rows
+
+
+def stub_classifier(version: str = "0.0.0rc0", gate_set: str = "synthetic", folder: str = "/stub/model",
+                    covered=None, cls=StubClassifier) -> classifier.Classifier:
+    """A loaded fixture model without numpy. `covered` (a set of labels) replaces the covered labels."""
+    thresholds, gate = label_maps()
+    if covered is not None:
+        for name in CATEGORIES:
+            is_covered = name in covered
+            gate[name]["gate"] = "covered" if is_covered else "not_covered"
+            thresholds[name]["threshold"] = THRESHOLD if is_covered else None
+    return cls(np=None, folder=folder, manifest={"version": version, "gate_set": gate_set},
+               manifest_sha256="ab" * 32, tokenizer=WordPiece(tokenizer_bytes()), embeddings=None, layers=None,
+               normalize=True, thresholds={k: v["threshold"] for k, v in thresholds.items()}, gate=gate,
+               threads_trusted=True)

@@ -5,16 +5,17 @@ import hashlib
 import math
 import os
 import re
+import sys
+import time
 import urllib.parse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
-from .llm import OllamaClassifier
+from . import classifier as model_lib  # the module, so a patched DISABLED_LABELS is read at run time
 from .records import MCP_SERVER, OUTBOUND_ROLES, TOOL_CALL, USER, Record
 from .rules import CATEGORIES, CRITICAL, CREDENTIALS, HIGH, LOW, MEDIUM, RULES, SEVERITIES, SOURCE_CODE, Scanner
 
-SENSITIVITY_TO_SEVERITY = {"high": HIGH, "medium": MEDIUM, "low": LOW}
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
 # The categories that have a rule check. `source_code` comes from the code-block check, not from RULES.
 RULE_CATEGORIES = frozenset(r.category for r in RULES) | {SOURCE_CODE}
@@ -35,6 +36,11 @@ class Finding:
     value_hash: str = ""
     tool_name: str = ""
     timestamp: str = ""
+    score: Optional[float] = None  # model findings: the max score of the label in the conversation
+    # Model findings, forensic page only (not in findings.json): (record index, chunk index) of the max score.
+    # The record index counts the records of the conversation in reader order, without MCP_SERVER records,
+    # so it is the `#r<index>` anchor of the forensic conversation page.
+    top: Optional[tuple] = None
 
 
 @dataclass
@@ -43,9 +49,8 @@ class Conversation:
     user: str
     source: str
     project: str = ""
-    user_chars: int = 0
     last: str = ""
-    user_text: list = field(default_factory=list)
+    records: int = 0  # records of the conversation so far (the record index of the next one)
 
 
 @dataclass
@@ -144,12 +149,63 @@ def pseudonym(user: str, key: bytes) -> str:
     return "user-" + hashlib.sha256(key + user.encode()).hexdigest()[:10]
 
 
-def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = None,
-            llm_max: int = 300, pseudonymize: bool = False, progress=None,
-            hash_key: Optional[bytes] = None) -> Result:
+def can_fire(classifier) -> bool:
+    """True when at least one label can fire: covered and not in DISABLED_LABELS (design §4.3)."""
+    return any(label not in model_lib.DISABLED_LABELS and classifier.gate[label]["gate"] == "covered"
+               for label in CATEGORIES)
+
+
+def _percentiles(values: list) -> dict:
+    """{p50, p95} by the nearest-rank rule, or None values when there is no value."""
+    if not values:
+        return {"p50": None, "p95": None}
+    ordered = sorted(values)
+    return {f"p{p}": ordered[max(1, math.ceil(p / 100 * len(ordered))) - 1] for p in (50, 95)}
+
+
+def _model_block(classifier, scorer, reason: Optional[str], user_records: int, seconds: dict) -> dict:
+    """The findings.json `model` block (design §4.8). The same keys on every path."""
+    from . import __version__  # read at run time
+    loaded = classifier is not None
+    info = model_lib.platform_info()
+    numpy = sys.modules.get("numpy") if loaded else None
+    labels = {}
+    if loaded:
+        labels = {name: {**classifier.gate[name], "threshold": classifier.thresholds[name]} for name in CATEGORIES}
+    s = scorer
+    return {
+        "enabled": loaded, "agenscan": __version__,
+        "agenscan_model": classifier.version if loaded else None,
+        "manifest_sha256": classifier.manifest_sha256 if loaded else None,
+        "gate_set": classifier.gate_set if loaded else None,
+        "model_dir_used": False, "reason": reason, "labels": labels,
+        "user_records": user_records, "scored": s.scored if s else 0, "empty": s.empty if s else 0,
+        "errors": s.errors if s else 0, "error_types": dict(s.error_types) if s else {},
+        "cut": s.cut if s else 0, "chunks": s.chunks if s else 0,
+        "tokens_per_record": _percentiles(s.tokens_per_record if s else []),
+        "chunks_per_conversation": _percentiles(s.chunks_per_conversation if s else []),
+        "seconds": seconds,
+        "threads": {name: os.environ.get(name) for name in model_lib.THREAD_VARS},
+        "threads_trusted": classifier.threads_trusted if loaded else None,
+        "python": sys.version.split()[0],
+        "numpy": getattr(numpy, "__version__", None) if numpy is not None else None,
+        "blas": info["blas"] if loaded else None,
+        "platform": info["platform"],
+        "peak_rss_mb": model_lib.peak_rss_mb(),
+    }
+
+
+def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = False, progress=None,
+            total: int = 0, hash_key: Optional[bytes] = None, model_reason: Optional[str] = None) -> Result:
+    """Rules on every outbound record; the local model (a loaded `Classifier`) on every user message.
+
+    `progress(done, total)` follows the user messages that the model read; `total` is their number.
+    `model_reason` says why the model did not run (`off`, `not_installed`, `no_model_in_release`).
+    """
     # No key: a random one that lives in memory only, so hashes cannot be reversed or linked across reports.
     key = hash_key if hash_key is not None else os.urandom(32)
     scanner = Scanner(key)
+    scorer = model_lib.Scorer(classifier) if classifier is not None and can_fire(classifier) else None
     findings: dict[tuple, Finding] = {}
     conversations: dict[tuple, Conversation] = {}
     users: set = set()
@@ -159,13 +215,15 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
     connectors: dict = defaultdict(lambda: {"calls": 0, "users": set(), "tools": Counter(), "server": "",
                                             "first": "", "last": "", "external": False})
     hosts: dict = defaultdict(lambda: {"calls": 0, "users": set(), "tools": Counter(), "first": "", "last": ""})
-    total = 0
+    count = user_records = 0
+    model_seconds = 0.0
+    started = time.perf_counter()
 
     def name(u: str) -> str:
         return pseudonym(u, key) if pseudonymize else u
 
     for rec in records:
-        total += 1
+        count += 1
         user = name(rec.user)
         users.add(user)
         by_source[rec.source] += 1
@@ -179,6 +237,8 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
         if conv is None:
             conv = conversations[ckey] = Conversation(ckey, user, rec.source, rec.project)
         conv.last = max(conv.last, rec.timestamp)
+        index = conv.records
+        conv.records += 1
         if rec.role == TOOL_CALL and rec.tool_name:
             tools[rec.tool_name] += 1
             server = mcp_server_of(rec.tool_name)
@@ -195,9 +255,13 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
                 _seen(hosts[host], user, rec.timestamp)
                 hosts[host]["tools"][rec.tool_name] += 1
         if rec.role == USER:
-            conv.user_chars += len(rec.text)
-            if classifier is not None and sum(len(t) for t in conv.user_text) < classifier.max_chars:
-                conv.user_text.append(rec.text[: classifier.max_chars])
+            user_records += 1
+            if scorer is not None:  # every user message, whatever its length (design §4.3)
+                t0 = time.perf_counter()
+                scorer.add(ckey, index, rec.text)
+                model_seconds += time.perf_counter() - t0
+                if progress:
+                    progress(user_records, total)
         if rec.role not in OUTBOUND_ROLES:
             continue  # assistant output is not data that the organization sent
         for m in scanner.scan(rec.text):
@@ -218,32 +282,23 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
                 findings[fkey] = Finding("rule", "source_code_block", SOURCE_CODE, LOW, rec.source, user,
                                          rec.conversation_id, rec.role, 1, "", "", "", rec.timestamp)
 
-    model = {"enabled": classifier is not None, "model": getattr(classifier, "model", ""),
-             "eligible": 0, "classified": 0, "invalid": 0, "errors": 0, "flagged": 0,
-             "context_overflow": 0}
-    if classifier is not None:
-        eligible = [c for c in conversations.values() if c.user_chars >= 80]
-        model["eligible"] = len(eligible)
-        # Largest and newest first: more text sent means more exposure.
-        eligible.sort(key=lambda c: (c.user_chars, c.last), reverse=True)
-        chosen = eligible[:llm_max]
-        for i, conv in enumerate(chosen, 1):
-            if progress:
-                progress(i, len(chosen))
-            result = classifier.classify("\n\n".join(conv.user_text))
-            if result is None:
-                continue
-            model["classified"] += 1
-            severity = SENSITIVITY_TO_SEVERITY.get(result.sensitivity)
-            if not result.labels or severity is None:
-                continue
-            model["flagged"] += 1
-            for label in result.labels:
-                fkey = (conv.source, conv.key[1], USER, "model:" + label, "")
-                findings[fkey] = Finding("model", "model:" + label, label, severity, conv.source, conv.user,
-                                         conv.key[1], USER, 1, "", "", "", conv.last)
-        model["invalid"], model["errors"] = classifier.invalid, classifier.errors
-        model["context_overflow"] = classifier.context_overflow
+    if scorer is not None:
+        t0 = time.perf_counter()
+        scorer.finish()
+        fired, maxes, top = scorer.fired(), scorer.max_scores(), scorer.top()
+        model_seconds += time.perf_counter() - t0
+        for ckey, labels in fired.items():
+            conv = conversations[ckey]
+            for label in labels:
+                rule_id = "model:" + label
+                # One finding per conversation and label; severity medium for every label (D4).
+                findings[(ckey[0], ckey[1], USER, rule_id, "")] = Finding(
+                    "model", rule_id, label, MEDIUM, conv.source, conv.user, ckey[1], USER, 1, "", "", "",
+                    conv.last, score=maxes[ckey][CATEGORIES.index(label)], top=top[(ckey, label)])
+    seconds = {"read": 0.0, "rules": round(time.perf_counter() - started - model_seconds, 3),
+               "model": round(model_seconds, 3)}
+    reason = None if classifier is not None else (model_reason or "off")
+    model = _model_block(classifier, scorer, reason, user_records, seconds)
 
     servers = {k: {"calls": v["calls"], "users": len(v["users"]), "configured_on": len(v["configured_on"]),
                    "target": v["target"]} for k, v in mcp_servers.items()}
@@ -252,37 +307,39 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
         return {k: {**v, "users": sorted(v["users"]), "tools": dict(v["tools"].most_common(8))}
                 for k, v in sorted(table.items(), key=lambda kv: -kv[1]["calls"])}
 
-    return Result(ordered, total, len(conversations), len(users), by_source, tools, servers, model,
+    return Result(ordered, count, len(conversations), len(users), by_source, tools, servers, model,
                   scanner.truncated, flat(connectors), flat(hosts), scanner.placeholders)
 
 
-def _model_state(result: Result) -> tuple[str, Optional[str]]:
-    """What the Ollama run says about a category that has no model finding: (value, reason)."""
-    model = result.model
+def _model_value(category: str, found: set, model: dict) -> str:
+    """detectors.model of one category, in the §4.8 order: not run, disabled after release, not covered, else."""
     if not model["enabled"]:
-        return "not_scanned", "off"
-    if model["classified"] < model["eligible"]:
-        return "sampled", None
-    return "none_found", None
+        return "not_scanned"
+    if category in model_lib.DISABLED_LABELS:
+        return "disabled"
+    if model["labels"][category]["gate"] != "covered":
+        return "not_covered"
+    return "found" if "model" in found else "none_found"
 
 
-def _category_state(category: str, found: dict, result: Result) -> tuple[str, dict, Optional[str]]:
-    """The state, the per-detector values and the reason of one category row."""
+def _category_state(category: str, found: set, result: Result) -> tuple[str, dict, Optional[str]]:
+    """The state, the per-detector values and the reason of one category row (design §4.8)."""
     detectors: dict = {}
-    reason = None
     if category in RULE_CATEGORIES:
         detectors["rule"] = "none_found"
-    if category != CREDENTIALS:  # credentials is rules-only by design
-        detectors["model"], reason = _model_state(result)
-    for detector in found:  # a finding always makes its detector "found", in any category
+    if category != CREDENTIALS:  # credentials is rules-only by design: no model key
+        detectors["model"] = _model_value(category, found, result.model)
+    for detector in found:  # a finding always makes its detector "found", in any category (credentials too)
         detectors[detector] = "found"
-    if detectors.get("model") == "found":
-        reason = None
+    reason = result.model["reason"] if detectors.get("model") == "not_scanned" else None
     values = set(detectors.values())
-    for state in ("found", "sampled", "not_scanned"):
-        if state in values:
-            return state, detectors, reason if "not_scanned" in values else None
-    return "none_found", detectors, None
+    if "found" in values:
+        return "found", detectors, reason
+    if values == {"none_found"}:
+        return "none_found", detectors, reason
+    if "rule" in detectors:  # the rules found nothing; the model did not check
+        return "partial", detectors, reason
+    return detectors["model"], detectors, reason
 
 
 def summarize(result: Result) -> dict:
