@@ -18,3 +18,8 @@ agenscan/brand/*.woff2
 
 .DS_Store
 .env
+
+# Package build output
+/build/
+/dist/
+*.egg-info/

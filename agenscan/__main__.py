@@ -7,7 +7,7 @@ import os
 import re
 import sys
 
-from . import __version__, claude_api, export_fetch, forensic, report, shape
+from . import __version__, forensic, report, shape
 from .analyze import analyze
 from .llm import OllamaClassifier, OllamaError
 from .records import InputError, ReadStats
@@ -51,18 +51,20 @@ def _parser() -> argparse.ArgumentParser:
     f.add_argument("--since-days", type=int, help="only chats and sessions created in the last N days")
     f.add_argument("--max-chats", type=int, help="stop after N chats")
     f.add_argument("--no-sessions", action="store_true", help="skip Claude Code and Cowork session transcripts")
-    f.add_argument("--base-url", default=os.environ.get("AGEN_SCAN_API_BASE", claude_api.DEFAULT_BASE),
-                   help=argparse.SUPPRESS)
+    f.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
     return p
 
 
 def _fetch(args) -> int:
+    from . import claude_api  # loaded only for this command
+
     key = os.environ.get(claude_api.KEY_ENV, "").strip()
     if not key:
         print(f"error: set {claude_api.KEY_ENV}. The key is read from the environment only.", file=sys.stderr)
         return 2
     try:
-        client = claude_api.Client(key, args.base_url)
+        base_url = args.base_url or os.environ.get("AGEN_SCAN_API_BASE") or claude_api.DEFAULT_BASE
+        client = claude_api.Client(key, base_url)
         manifest = claude_api.fetch(client, args.out, args.since_days, args.max_chats, not args.no_sessions,
                                     log=lambda m: print(m, file=sys.stderr))
     except (claude_api.ApiError, ValueError) as exc:
@@ -156,6 +158,7 @@ def main(argv=None) -> int:
             return 2
         return 0
     if args.command == "fetch-export":
+        from . import export_fetch  # loaded only for this command
         try:
             result = export_fetch.fetch(args.manifest, args.out, log=lambda m: print(m, file=sys.stderr),
                                         browser=not args.no_browser, downloads_dir=args.downloads_dir,
