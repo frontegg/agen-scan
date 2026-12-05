@@ -430,13 +430,31 @@ class WriteTest(Base):
         self.assertEqual(self.tree(), [])
 
     def test_before_rename_failure_renames_nothing(self):
+        class Tripped(Exception):
+            pass
+        real, seen = report.write_all, []
+
         def stop():
-            raise RuntimeError("tripped")
+            names = [os.path.relpath(p, self.out) for p in self.tree()]
+            seen.append(names)
+            raise Tripped
+
         with mock.patch("agenscan.__main__.report.write_all",
-                        side_effect=lambda pairs, **k: report.write_all(pairs, before_rename=stop)):
-            with self.assertRaises(RuntimeError):
+                        side_effect=lambda pairs, **k: real(pairs, before_rename=stop)):
+            with self.assertRaises(Tripped):
                 self.scan("--forensic")
+        self.assertEqual(len(seen), 1)  # stop ran once
+        names = seen[0]
+        self.assertTrue(all(n.endswith(".tmp") for n in names), names)  # nothing renamed yet
+        self.assertEqual(sum(1 for n in names if os.sep not in n), 3)   # the report temps
+        self.assertGreater(sum(1 for n in names if n.startswith("forensic")), 2)  # the forensic temps
         self.assertEqual(self.tree(), [])
+
+    def test_wrote_lines_with_a_trailing_slash(self):
+        self.out += os.sep
+        code, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.count("wrote "), 3)
 
     def test_interrupt_in_the_rename_loop_does_not_claim_no_report(self):
         real, calls = os.replace, []

@@ -135,18 +135,18 @@ def _scan(args) -> int:
     doc = report.build(result, read_stats, inputs, forensic=args.forensic)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
-    pairs = report.files(doc, args.out)
+    report_pairs = report.files(doc, args.out)
+    pairs = report_pairs
     try:
         if args.forensic:
             pairs = itertools.chain(pairs, forensic.build(records, result.findings, lab, counts))
         # One barrier for every file: no rename until all temp files exist. PR 8 passes the egress check here.
-        paths = report.write_all(pairs, before_rename=None)
+        report.write_all(pairs, before_rename=None)
     except OSError as exc:
         print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
         return 2
-    for path in paths:
-        if os.path.dirname(path) == args.out:
-            print(f"wrote {path}", file=sys.stderr)
+    for path, _ in report_pairs:
+        print(f"wrote {path}", file=sys.stderr)
     if args.forensic:
         print(f"wrote {lab}/index.html: {counts['pages']} conversation pages, {counts['findings']} matches, "
               f"{counts['calls']} tool calls. These pages hold prompt text and secrets.", file=sys.stderr)
