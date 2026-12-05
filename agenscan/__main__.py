@@ -283,7 +283,7 @@ def _scan(args, run: _Run) -> int:
     pairs = report_pairs
     try:
         if args.forensic:
-            pairs = itertools.chain(pairs, forensic.build(records, result.findings, lab, counts))
+            pairs = itertools.chain(pairs, forensic.build(records, result.findings, lab, counts, clf))
         # One barrier for every file: no rename until all temp files exist. PR 8 passes the egress check here.
         report.write_all(pairs, before_rename=None)
     except OSError as exc:
