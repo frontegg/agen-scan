@@ -4,7 +4,10 @@ import json
 import os
 import tempfile
 import threading
+import random
+import tarfile
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from agenscan import report
@@ -13,7 +16,8 @@ from agenscan.analyze import RULE_CATEGORIES, analyze, mcp_server_of, summarize
 from agenscan.remediation import CATEGORY_TITLES
 from agenscan.rules import CATEGORIES
 from agenscan.llm import OllamaClassifier, OllamaError, validate
-from agenscan.readers import claude_export, device_bundle
+from agenscan.analyze import Finding
+from agenscan.readers import claude_api_dump, claude_export, device_bundle
 from agenscan.remediation import build_plan, rule_title
 from tests import fixtures as fx
 
@@ -294,6 +298,145 @@ class CategoryStateTest(Base):
         by_cat = summarize(analyze([]))["by_category"]
         self.assertEqual(by_cat["credentials"]["state"], "none_found")
         self.assertEqual(by_cat["personal_data"]["state"], "not_scanned")
+
+
+KEY = b"k" * 32
+
+
+def _finding(**kw):
+    base = dict(detector="rule", rule_id="aws_access_key", category="credentials", severity="critical",
+                source="claude_export", user="a@x.com", conversation_id="c1", role="user", mask="AKIA****",
+                value_hash="h1", timestamp="2026-10-01T00:00:00Z")
+    return Finding(**{**base, **kw})
+
+
+class ReaderCountTest(Base):
+    def test_readers_count_user_records(self):
+        tmp = self.tmp.name
+        # Claude export: 3 human and 2 assistant messages.
+        msgs = [{"uuid": f"m{i}", "sender": s, "text": f"hello {i}", "created_at": "2026-10-01T10:00:00Z"}
+                for i, s in enumerate(["human", "assistant", "human", "assistant", "human"])]
+        exp = os.path.join(tmp, "exp")
+        os.makedirs(exp)
+        with open(os.path.join(exp, "conversations.json"), "w") as fh:
+            json.dump([{"uuid": "c1", "name": "n", "account": {"uuid": "u1"}, "chat_messages": msgs}], fh)
+        _, stats = claude_export.read(exp)
+        self.assertEqual((stats.records, stats.user_records), (5, 3))
+        # API dump
+        dump = os.path.join(tmp, "dump")
+        os.makedirs(os.path.join(dump, "chats"))
+        with open(os.path.join(dump, "manifest.json"), "w") as fh:
+            json.dump({}, fh)
+        chat = {"id": "claude_chat_1", "user": {"email_address": "a@example.com"}, "chat_messages": [
+            {"role": r, "created_at": "2026-10-01T10:00:00Z", "content": [{"type": "text", "text": f"t{i}"}]}
+            for i, r in enumerate(["user", "assistant", "user", "assistant", "user"])]}
+        with open(os.path.join(dump, "chats", "c1.json"), "w") as fh:
+            json.dump(chat, fh)
+        _, stats = claude_api_dump.read(dump)
+        self.assertEqual((stats.records, stats.user_records), (5, 3))
+        # Device bundle: Claude Code transcript.
+        lines = [{"type": t, "sessionId": "s1", "timestamp": "2026-11-01T08:00:0%dZ" % i,
+                  "message": {"role": t, "content": f"text {i}"}}
+                 for i, t in enumerate(["user", "assistant", "user", "assistant", "user"])]
+        name = "agen-scan-h-dana-20261110T000000Z"
+        folder = os.path.join(tmp, "bundles")
+        os.makedirs(folder)
+        members = {"manifest.json": json.dumps({"host": "h", "user": "dana"}),
+                   "claude-code/projects/-r/s1.jsonl": "\n".join(json.dumps(x) for x in lines)}
+        with tarfile.open(os.path.join(folder, name + ".tar.gz"), "w:gz") as tf:
+            for rel, text in members.items():
+                data = text.encode()
+                info = tarfile.TarInfo(f"{name}/{rel}")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        _, stats = device_bundle.read(folder)
+        self.assertEqual((stats.records, stats.user_records), (5, 3))
+
+
+class OrderTest(Base):
+    def test_findings_order_is_total(self):
+        import agenscan.analyze as an
+        items = [_finding(source="a"), _finding(source="b"), _finding(role="tool_call"), _finding(role="user"),
+                 _finding(value_hash="h0"), _finding(value_hash="h2")]
+        expected = None
+        for seed in range(5):
+            shuffled = items[:]
+            random.Random(seed).shuffle(shuffled)
+            ordered = sorted(shuffled, key=an.finding_sort_key)
+            keys = [(f.source, f.role, f.value_hash) for f in ordered]
+            expected = expected or keys
+            self.assertEqual(keys, expected)
+
+    def test_same_input_gives_identical_findings_and_summary(self):
+        def run():
+            r = analyze(self.records(), hash_key=KEY)
+            return json.dumps([f.__dict__ for f in r.findings], sort_keys=True), json.dumps(summarize(r), sort_keys=True,
+                                                                                         default=list)
+        self.assertEqual(run(), run())
+
+    def test_hash_key_is_random_by_default(self):
+        a, b = analyze(self.records()), analyze(self.records())
+        self.assertNotEqual({f.value_hash for f in a.findings if f.value_hash},
+                            {f.value_hash for f in b.findings if f.value_hash})
+        self.assertEqual([(f.rule_id, f.mask) for f in a.findings if f.rule_id == "aws_access_key"],
+                         [(f.rule_id, f.mask) for f in b.findings if f.rule_id == "aws_access_key"])
+
+
+class WriteTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.out = os.path.join(self.tmp.name, "report")
+
+    def scan(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["scan", "--claude-export", fx.claude_export(self.tmp.name), "--llm", "off",
+                         "--out", self.out, *extra])
+        return code, err.getvalue()
+
+    def test_findings_json_holds_all_findings(self):
+        findings = [_finding(conversation_id=f"c{i}", value_hash=f"h{i}") for i in range(3500)]
+        result = analyze(self.records(), hash_key=KEY)
+        result.findings = findings
+        doc = report.build(result, {}, [])
+        self.assertEqual(len(doc["findings"]), 3500)
+        self.assertEqual(doc["findings_omitted"], 500)
+        self.assertEqual(len(json.loads(json.dumps(doc))["findings"]), 3500)
+        self.assertIn("500 more findings are in findings.json", report.to_html(doc))
+
+    def test_interrupt_leaves_no_report(self):
+        def boom(*a, **k):
+            self.assertTrue(any(n.endswith(".tmp") for n in os.listdir(self.out)))
+            raise KeyboardInterrupt
+        with mock.patch("agenscan.report.os.replace", boom):
+            code, err = self.scan()
+        self.assertEqual(code, 130)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_leftover_tmp_does_not_block_next_scan(self):
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, ".agen-scan-stray.tmp"), "w") as fh:
+            fh.write("x")
+        code, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn("report.html", os.listdir(self.out))
+
+    def test_unwritable_report_exits_2(self):
+        with mock.patch("agenscan.report.os.replace", side_effect=PermissionError(13, "Permission denied")):
+            code, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn(f"error: cannot write {os.path.join(self.out, 'findings.json')}: Permission denied", err)
+        self.assertNotIn("--model off", err)
+        self.assertEqual(os.listdir(self.out), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_reports_are_written_0600(self):
+        code, err = self.scan("--forensic")
+        self.assertEqual(code, 0, err)
+        for name in ("findings.json", "report.md", "report.html"):
+            self.assertEqual(os.stat(os.path.join(self.out, name)).st_mode & 0o777, 0o600, name)
+        self.assertEqual(os.stat(os.path.join(self.out, "forensic", "index.html")).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.join(self.out, "forensic")).st_mode & 0o777, 0o700)
 
 
 class CliTest(Base):

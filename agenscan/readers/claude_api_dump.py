@@ -6,7 +6,7 @@ import os
 from typing import Iterator
 from urllib.parse import urlsplit
 
-from ..records import FILE, InputError, ReadStats, Record
+from ..records import FILE, USER, InputError, ReadStats, Record
 from .common import blocks_to_records, speaker
 
 SOURCE = "claude_api"
@@ -56,6 +56,7 @@ def read(path: str) -> tuple[Iterator[Record], ReadStats]:
             elif doc is not None:
                 stats.unrecognized[f"{sub}:not_object"] += 1
     stats.records = len(records)
+    stats.user_records = sum(1 for r in records if r.role == USER)
     if stats.files_read and stats.records == 0:
         raise InputError(f"{path}: {stats.files_read} files read, 0 records parsed: {dict(stats.unrecognized)}")
     return iter(records), stats

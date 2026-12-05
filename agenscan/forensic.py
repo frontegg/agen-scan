@@ -17,6 +17,7 @@ from typing import Iterable
 
 from .analyze import BUILT_IN, RANK, connector_of, file_id, host_of, short_tool, urls_in
 from .records import MCP_SERVER, OUTBOUND_ROLES, TOOL_CALL, USER, Record
+from .report import write_all
 from .remediation import CATEGORY_TITLES, rule_title
 from .rules import LOW, MEDIUM, PERSONAL_DATA, SOURCE_CODE, Scanner
 
@@ -132,9 +133,7 @@ def render_text(text: str, spans: list) -> str:
 
 
 def _write(path: str, content: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
-        fh.write(content)
+    write_all({path: content.encode("utf-8", errors="replace")})
 
 
 def build(records: Iterable[Record], model_findings: list, out_dir: str) -> dict:

@@ -133,11 +133,16 @@ def _scan(args) -> int:
         records = list(records)          # the forensic pages read the records a second time
     result = analyze(iter(records), classifier, args.llm_max, args.pseudonymize_users, progress)
     doc = report.build(result, read_stats, inputs, forensic=args.forensic)
-    for path in report.write(doc, args.out):
-        print(f"wrote {path}", file=sys.stderr)
+    try:
+        for path in report.write(doc, args.out):
+            print(f"wrote {path}", file=sys.stderr)
+        if args.forensic:
+            lab = os.path.join(args.out, "forensic")
+            counts = forensic.build(records, result.findings, lab)
+    except OSError as exc:
+        print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     if args.forensic:
-        lab = os.path.join(args.out, "forensic")
-        counts = forensic.build(records, result.findings, lab)
         print(f"wrote {lab}/index.html: {counts['pages']} conversation pages, {counts['findings']} matches, "
               f"{counts['calls']} tool calls. These pages hold prompt text and secrets.", file=sys.stderr)
     sev = doc["summary"]["by_severity"]
@@ -149,7 +154,11 @@ def _scan(args) -> int:
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "scan":
-        return _scan(args)
+        try:
+            return _scan(args)
+        except KeyboardInterrupt:
+            print("interrupted: no report was written", file=sys.stderr)
+            return 130
     if args.command == "inspect":
         try:
             print(shape.describe(args.path))

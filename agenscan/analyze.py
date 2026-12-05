@@ -126,13 +126,21 @@ def file_id(source: str, conversation_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", f"{source}-{conversation_id}")[:120]
 
 
+def finding_sort_key(f: Finding) -> tuple:
+    """A total order: `value_hash` is last, so only findings that differ in nothing else change order between runs."""
+    return (RANK[f.severity], f.category, f.user, f.source, f.conversation_id, f.role, f.rule_id, f.mask,
+            f.timestamp, f.value_hash)
+
+
 def pseudonym(user: str, key: bytes) -> str:
     return "user-" + hashlib.sha256(key + user.encode()).hexdigest()[:10]
 
 
 def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = None,
-            llm_max: int = 300, pseudonymize: bool = False, progress=None) -> Result:
-    key = os.urandom(32)  # lives in memory only; hashes cannot be reversed after the run
+            llm_max: int = 300, pseudonymize: bool = False, progress=None,
+            hash_key: Optional[bytes] = None) -> Result:
+    # No key: a random one that lives in memory only, so hashes cannot be reversed or linked across reports.
+    key = hash_key if hash_key is not None else os.urandom(32)
     scanner = Scanner(key)
     findings: dict[tuple, Finding] = {}
     conversations: dict[tuple, Conversation] = {}
@@ -231,7 +239,7 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
 
     servers = {k: {"calls": v["calls"], "users": len(v["users"]), "configured_on": len(v["configured_on"]),
                    "target": v["target"]} for k, v in mcp_servers.items()}
-    ordered = sorted(findings.values(), key=lambda f: (RANK[f.severity], f.category, f.user))
+    ordered = sorted(findings.values(), key=finding_sort_key)
     def flat(table: dict) -> dict:
         return {k: {**v, "users": sorted(v["users"]), "tools": dict(v["tools"].most_common(8))}
                 for k, v in sorted(table.items(), key=lambda kv: -kv[1]["calls"])}
