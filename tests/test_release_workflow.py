@@ -99,7 +99,8 @@ class Fixture:
         if self.with_model:
             files["agenscan/classifier.py"] = (self.repo / "agenscan/classifier.py").read_bytes()
         d = f"agenscan-{self.version}.dist-info"
-        requires = (f'Requires-Dist: agenscan-model=={self.model_version}; extra == "model"\n'
+        requires = ('Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
+                    f'Requires-Dist: agenscan-model=={self.model_version}; extra == "model"\n'
                     if self.with_model else "")
         files.update({
             f"{d}/METADATA": (f"Metadata-Version: 2.4\nName: agenscan\nVersion: {self.version}\n"
@@ -146,6 +147,16 @@ def job_blocks():
     return dict(zip(parts[1::2], parts[2::2]))
 
 
+def permission_lines(text, indent):
+    """The 'key: value' lines under a `permissions:` key at `indent`; {'{}'} for `permissions: {}`."""
+    pad = " " * indent
+    m = re.search(rf"(?m)^{pad}permissions:(.*)\n((?:{pad}  .+\n)*)", text)
+    assert m, "no permissions block"
+    if m.group(1).strip():
+        return {m.group(1).strip()}
+    return {line.strip() for line in m.group(2).splitlines()}
+
+
 def step_blocks(block):
     steps = block.split("    steps:\n", 1)[1]
     return re.split(r"^      - ", steps, flags=re.M)[1:]
@@ -158,29 +169,61 @@ class WorkflowTextTests(unittest.TestCase):
             self.assertIn(name, text)
         self.assertIn("workflow_dispatch:", text)
         self.assertNotRegex(text, r"(?m)^  (push|pull_request):")
+        self.assertEqual(permission_lines(text.split("\njobs:\n", 1)[0], 0), {"{}"})
         jobs = job_blocks()
         self.assertEqual(sorted(jobs), ["publish", "verify"])
         verify, publish = jobs["verify"], jobs["publish"]
-        self.assertRegex(verify, r"permissions:\n\s+contents: write\n")
-        self.assertNotIn("id-token", verify)
+        self.assertEqual(permission_lines(verify, 4), {"contents: write"})
+        self.assertEqual(permission_lines(publish, 4), {"id-token: write"})
         self.assertNotIn("environment", verify)
-        self.assertRegex(publish, r"needs: verify")
-        self.assertRegex(publish, r"environment: \$\{\{ inputs\.index \}\}")
-        self.assertRegex(publish, r"permissions:\n\s+id-token: write\n")
-        self.assertNotIn("contents:", publish)
+        self.assertRegex(publish, r"(?m)^    needs: verify$")
+        self.assertRegex(publish, r"(?m)^    environment: \$\{\{ inputs\.index \}\}$")
         self.assertNotIn("pypi-publish", verify)
         self.assertNotIn("twine", verify)
-        self.assertIn("pypa/gh-action-pypi-publish@release/v1", publish)
-        self.assertIn("https://test.pypi.org/legacy/", publish)
         self.assertNotIn("gh release", publish)
-        self.assertIn("SHA256SUMS", publish)
-        self.assertIn("sha256sum", publish)
+
+    def test_publish_steps(self):
+        steps = step_blocks(job_blocks()["publish"])
+        uploads = [i for i, s in enumerate(steps) if "gh-action-pypi-publish" in s]
+        self.assertEqual(len(uploads), 2)
+        check = [i for i, s in enumerate(steps) if "sha256sum --check" in s and "SHA256SUMS" in s]
+        self.assertEqual(len(check), 1)
+        self.assertLess(check[0], min(uploads))
+        by_index = {}
+        for i in uploads:
+            step = steps[i]
+            self.assertIn("pypa/gh-action-pypi-publish@release/v1", step)
+            self.assertIn("packages-dir: release/dist", step)
+            by_index["testpypi" if "test.pypi.org" in step else "pypi"] = step
+        self.assertEqual(sorted(by_index), ["pypi", "testpypi"])
+        self.assertIn("if: ${{ inputs.index == 'testpypi' }}", by_index["testpypi"])
+        self.assertIn("repository-url: https://test.pypi.org/legacy/", by_index["testpypi"])
+        self.assertIn("if: ${{ inputs.index == 'pypi' }}", by_index["pypi"])
+        self.assertNotIn("repository-url", by_index["pypi"])
 
     def test_verify_checkout_has_no_credentials(self):
-        steps = [s for s in step_blocks(job_blocks()["verify"]) if "actions/checkout@v4" in s]
-        self.assertEqual(len(steps), 1)
-        self.assertIn("persist-credentials: false", steps[0])
-        self.assertIn("ref: ${{ inputs.sha }}", steps[0])
+        steps = step_blocks(job_blocks()["verify"])
+        checks = [i for i, s in enumerate(steps) if "actions/checkout@v4" in s]
+        self.assertEqual(len(checks), 2)
+        main_co, src_co = steps[checks[0]], steps[checks[1]]
+        for step in (main_co, src_co):
+            self.assertIn("persist-credentials: false", step)
+        self.assertNotIn("ref:", main_co)
+        self.assertNotIn("path:", main_co)
+        self.assertIn("ref: ${{ inputs.sha }}", src_co)
+        self.assertIn("path: src", src_co)
+        # the sha is checked before any checkout, read from env
+        guard = [i for i, s in enumerate(steps) if "40 lowercase hex" in s]
+        self.assertEqual(len(guard), 1)
+        self.assertLess(guard[0], checks[0])
+        self.assertIn("SHA: ${{ inputs.sha }}", steps[guard[0]])
+        self.assertIn("[0-9a-f]{40}", steps[guard[0]])
+        self.assertNotIn("${{ inputs.sha }}", steps[guard[0]].split("run:")[1])
+        # the verifier runs from the main checkout and reads the code at src
+        runs = [s for s in steps if "verify_release.py" in s]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("python .github/scripts/verify_release.py --repo src ", runs[0])
+        self.assertNotIn("src/.github", runs[0])
 
     def test_token_only_on_release_download_step(self):
         text = WORKFLOW.read_text()
@@ -265,15 +308,46 @@ class WheelCheckTests(unittest.TestCase):
     def test_core_version_and_extra_pin(self):
         fx = self.full
         d = "agenscan-1.0.0.dist-info/METADATA"
-        wrong_pin = b'Name: agenscan\nVersion: 1.0.0\nRequires-Dist: agenscan-model==9.9.9; extra == "model"\n'
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: wrong_pin})))
-        no_pin = b"Name: agenscan\nVersion: 1.0.0\n"
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: no_pin})))
-        wrong_version = b'Name: agenscan\nVersion: 1.0.1\nRequires-Dist: agenscan-model==1.0.0; extra == "model"\n'
+        head = b"Name: agenscan\nVersion: 1.0.0\n"
+        np = b'Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
+        pin = b'Requires-Dist: agenscan-model==1.0.0; extra == "model"\n'
+        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: head + pin + np})), [])  # order is free
+        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin.replace(b"1.0.0", b"9.9.9")})))
+        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np})))
+        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + pin})))
+        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np.replace(b"<3", b"<4") + pin})))
+        extra = b'Requires-Dist: requests; extra == "model"\n'
+        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin + extra})))
+        wrong_version = b"Name: agenscan\nVersion: 1.0.1\n" + np + pin
         self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: wrong_version})))
         fx = self.core_only
-        with_pin = b'Name: agenscan\nVersion: 1.0.0\nRequires-Dist: agenscan-model==1.0.0; extra == "model"\n'
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: with_pin})))
+        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin})))
+
+    def test_injected_dependency_is_a_problem(self):
+        fx = self.full
+        d = "agenscan-1.0.0.dist-info/METADATA"
+        base = fx.core_files()[d]
+        problems = self.check_core(fx, fx.core_wheel(**{d: base + b"Requires-Dist: requests\n"}))
+        self.assertTrue(any("requests" in p for p in problems), problems)
+        core = self.core_only
+        problems = self.check_core(core, core.core_wheel(**{d: core.core_files()[d] + b"Requires-Dist: requests\n"}))
+        self.assertTrue(any("requests" in p for p in problems), problems)
+        md = "agenscan_model-1.0.0.dist-info/METADATA"
+        base = fx.model_files()[md]
+        for line in (b"Requires-Dist: requests\n", b'Requires-Dist: numpy; extra == "x"\n'):
+            self.assertTrue(self.check_model(fx, fx.model_wheel(**{md: base + line})))
+
+    def test_name_and_filename_must_match_metadata(self):
+        fx = self.full
+        d = "agenscan-1.0.0.dist-info/METADATA"
+        self.assertTrue(self.check_core(fx, fx.core_wheel(name="agenscan-1.0.1-py3-none-any.whl")))
+        self.assertTrue(self.check_core(fx, fx.core_wheel(name="other-1.0.0-py3-none-any.whl")))
+        bad = fx.core_files()[d].replace(b"Name: agenscan", b"Name: evil")
+        self.assertTrue(any("Name" in p for p in self.check_core(fx, fx.core_wheel(**{d: bad}))))
+        self.assertTrue(self.check_model(fx, fx.model_wheel(name="agenscan_model-1.0.1-py3-none-any.whl")))
+        md = "agenscan_model-1.0.0.dist-info/METADATA"
+        bad = fx.model_files()[md].replace(b"Name: agenscan-model", b"Name: agenscan")
+        self.assertTrue(any("Name" in p for p in self.check_model(fx, fx.model_wheel(**{md: bad}))))
 
     def test_model_wheel_init_must_match_git(self):
         fx = self.full

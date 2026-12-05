@@ -162,9 +162,37 @@ def _metadata(files, d):
     return Parser().parsestr(files.get(f"{d}/METADATA", b"").decode("utf-8", "replace"))
 
 
-def _extra_model_pins(meta):
-    return [r.replace(" ", "") for r in meta.get_all("Requires-Dist") or []
-            if re.search(r"""extra\s*==\s*["']model["']""", r)]
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name or "").lower()
+
+
+_REQUIRES = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([^;]*?)\s*(?:;\s*(.*?))?\s*$")
+
+
+def _requires(meta):
+    """[(name, frozenset of specifiers, marker)] for each Requires-Dist line."""
+    out = []
+    for raw in meta.get_all("Requires-Dist") or []:
+        m = _REQUIRES.match(raw)
+        if not m:
+            out.append((raw, frozenset(), None))
+            continue
+        specs = frozenset(x.strip(" ()") for x in m.group(2).split(",") if x.strip(" ()"))
+        marker = re.sub(r"\s+", "", m.group(3) or "").replace("'", '"') or None
+        out.append((_norm(m.group(1)), specs, marker))
+    return out
+
+
+def _check_metadata(whl, meta, expected_name):
+    """Name and version in METADATA, and the same two in the wheel file name."""
+    problems = []
+    if _norm(meta.get("Name")) != expected_name:
+        problems.append(f"METADATA Name must be {expected_name}, got {meta.get('Name')!r}")
+    parts = Path(whl).name.split("-")
+    if len(parts) < 5 or _norm(parts[0]) != _norm(meta.get("Name")) or parts[1] != meta.get("Version"):
+        problems.append(f"wheel file name {Path(whl).name} does not match METADATA "
+                        f"{meta.get('Name')} {meta.get('Version')}")
+    return problems
 
 
 def _git_files(repo: Path, subdir: str):
@@ -185,13 +213,19 @@ def check_core_wheel(whl, repo, consts) -> list:
     meta = _metadata(files, d)
     if meta.get("Version") != consts["version"]:
         problems.append(f"core version {meta.get('Version')} != agenscan.__version__ {consts['version']}")
+    problems += _check_metadata(whl, meta, "agenscan")
     pinned = consts["PINNED_MANIFEST"]
-    pins = _extra_model_pins(meta)
-    if pinned is None:
-        if pins:
-            problems.append(f"core-only release, but the model extra is pinned: {pins}")
-    elif pins != [f'agenscan-model=={pinned[0]};extra=="model"']:
-        problems.append(f'model extra must be exactly agenscan-model=={pinned[0]}, got {pins}')
+    expected = set()
+    if pinned is not None:
+        expected = {("numpy", frozenset({">=1.26", "<3"}), 'extra=="model"'),
+                    ("agenscan-model", frozenset({f"=={pinned[0]}"}), 'extra=="model"')}
+    found = _requires(meta)
+    for req in found:
+        if req[2] != 'extra=="model"':
+            problems.append(f"dependency outside the model extra: {req[0]} {sorted(req[1])} {req[2] or ''}".strip())
+    if {r for r in found if r[2] == 'extra=="model"'} != expected or len(found) != len(set(found)):
+        problems.append(f"model extra must be exactly numpy>=1.26,<3 and agenscan-model=="
+                        f"{pinned[0] if pinned else '(none, core only)'}; got {meta.get_all('Requires-Dist')}")
     tracked = _git_files(repo, "agenscan")
     package = {n for n in files if not n.startswith(d + "/")}
     for name in sorted(package - tracked):
@@ -218,7 +252,11 @@ def check_model_wheel(whl, repo, consts) -> list:
     if whl.stat().st_size >= MAX_MODEL_WHEEL_BYTES:
         problems.append(f"model wheel is {whl.stat().st_size} bytes, not under "
                         f"{MAX_MODEL_WHEEL_BYTES // (1024 * 1024)} MB")
-    version = _metadata(files, d).get("Version")
+    meta = _metadata(files, d)
+    problems += _check_metadata(whl, meta, "agenscan-model")
+    if meta.get_all("Requires-Dist"):
+        problems.append(f"model wheel must have no dependencies, got {meta.get_all('Requires-Dist')}")
+    version = meta.get("Version")
     if version != pinned[0]:
         problems.append(f"model version {version} != PINNED_MANIFEST version {pinned[0]}")
     if consts.get("model_version") not in (None, pinned[0]):

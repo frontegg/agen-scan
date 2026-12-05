@@ -32,9 +32,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check the sha input
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "sha must be 40 lowercase hex characters" >&2
+            exit 1
+          fi
+      # The verifier comes from the workflow ref (main), never from the code it checks.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
+          path: src
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -48,7 +61,7 @@ jobs:
         env:
           STAGE: ${{ inputs.stage }}
           INDEX: ${{ inputs.index }}
-        run: python .github/scripts/verify_release.py --repo . --wheels wheels --stage "$STAGE" --index "$INDEX" --out out
+        run: python .github/scripts/verify_release.py --repo src --wheels wheels --stage "$STAGE" --index "$INDEX" --out out
       - uses: actions/upload-artifact@v4
         with:
           name: release-wheel
