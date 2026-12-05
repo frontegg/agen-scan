@@ -43,7 +43,9 @@ class ForensicTest(unittest.TestCase):
 
     def build(self):
         recs = _records()
-        return forensic.build(recs, analyze(iter(recs)).findings, self.out)
+        counts: dict = {}
+        report.write_all(forensic.build(recs, analyze(iter(recs)).findings, self.out, counts))
+        return counts
 
     def test_a_finding_links_to_the_record_with_the_match_marked(self):
         counts = self.build()
