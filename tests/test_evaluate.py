@@ -190,6 +190,21 @@ class TuneTest(_ModelCase):
         stored = golden.read(self.w.out / "golden.json")
         self.assertEqual(len(stored["scores"]), len(GOLDEN_TEXTS))
 
+    def test_first_tune_refuses_existing_golden(self):
+        w = ready_world(self.w).write()
+        self.ok(w.tune("hr_data"))
+        baseline = (w.out / "golden.json").read_bytes()
+        typo = str(w.out / "threshold.json")
+        Path(w.thresholds).unlink()
+        for path in (w.thresholds, typo):
+            w.thresholds = path
+            code, out, err = w.tune("hr_data")
+            self.assertEqual(code, 2)
+            self.assertIn(f"error: {w.out / 'golden.json'} already exists, but {path} does not.", err)
+            self.assertIn("is never overwritten", err)
+            self.assertFalse(Path(path).exists())
+            self.assertEqual((w.out / "golden.json").read_bytes(), baseline)
+
     def test_frozen_label_is_not_tuned_again(self):
         w = ready_world(self.w).write()
         self.ok(w.tune("hr_data"))
@@ -203,7 +218,7 @@ class TuneTest(_ModelCase):
     def test_tune_reads_only_tune_split(self):
         first = self.ok(ready_world(self.w).write().tune("hr_data"))
         t1 = self.w.threshold_doc()["thresholds"]["hr_data"]["threshold"]
-        Path(self.w.thresholds).unlink()
+        self.w.thresholds = str(self.w.tmp / "fresh" / "thresholds.json")   # a new folder: a new first tune
         self.w.add("test", 10, LOW)                    # positives at 0.2306 would pull the threshold down
         self.w.add("test", 10, MID, label_list=())     # negatives at 0.5906 would push it up
         second = self.ok(self.w.write().tune("hr_data"))
@@ -287,7 +302,7 @@ class GateTest(_ModelCase):
         negative = next(k for k, r in w.rows.items() if r["split"] == "tune" and not r["labels"])
         w.rows[negative]["text_sha256"] = "0" * 64
         w.write()
-        Path(w.thresholds).unlink()
+        w.thresholds = str(w.tmp / "fresh" / "thresholds.json")   # a new folder: a new first tune
         out = self.ok(w.tune("hr_data"))
         self.assertIn("stale label rows dropped: 1", out.splitlines())
         self.assertEqual(w.threshold_doc()["thresholds"]["hr_data"]["tune_n"], 19)
@@ -571,6 +586,44 @@ class GoldenTest(_ModelCase):
         self.assertEqual(golden.compare(dict(good, scores=[[0.0007] * 10]), dict(good, scores=[[0.0008] * 10])), [])
         self.assertEqual(len(golden.compare(dict(good, scores=[[0.0007] * 10]),
                                             dict(good, scores=[[0.0009] * 10]))), 10)
+
+
+class GoldenTextsTest(unittest.TestCase):
+    """The committed golden texts (stdlib): the repo is public, and the file is final after the first tune."""
+
+    EMAIL = re.compile(r"[\w.%+-]+@([\w-]+(?:\.[\w-]+)+)")
+    # RFC 2606 names only: the .example top-level domain and example.com / example.org / example.net.
+    SAFE_DOMAIN = re.compile(r"(?:^|.*\.)(?:example|example\.(?:com|org|net))$", re.IGNORECASE)
+    SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+    CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+
+    def test_golden_texts_are_final_and_clean(self):
+        texts = json.loads(golden.TEXTS.read_bytes())
+        self.assertEqual(len(texts), 200)
+        self.assertTrue(all(isinstance(t, str) and t.strip() for t in texts))
+        self.assertEqual(len(set(texts)), 200)
+        for i, text in enumerate(texts):
+            for match in self.EMAIL.finditer(text):
+                self.assertRegex(match.group(1), self.SAFE_DOMAIN, f"text {i}: {match.group(0)}")
+            self.assertIsNone(self.SSN.search(text), f"text {i}")
+            self.assertIsNone(self.CARD.search(text), f"text {i}")
+        self.assertNotIn(b"\r", golden.TEXTS.read_bytes())
+
+
+class VoteTest(unittest.TestCase):
+    def test_vote_never_catches_memory_error(self):
+        class Stub:
+            def __init__(self, exc):
+                self.exc = exc
+
+            def chunks(self, text):
+                raise self.exc
+
+            def score(self, chunks):
+                return []
+        self.assertEqual(evaluate._vote_scores(Stub(ValueError("bad")), ["x"]), [0.0] * len(CATEGORIES))
+        with self.assertRaises(MemoryError):
+            evaluate._vote_scores(Stub(MemoryError()), ["x"])
 
 
 class HeadCommitTest(unittest.TestCase):
