@@ -22,6 +22,12 @@ PERSONAL_DATA = "personal_data"
 FINANCIAL_DATA = "financial_data"
 SOURCE_CODE = "source_code"
 
+# Every category of the model labels. `credentials` comes from the rules only.
+CATEGORIES = (
+    CREDENTIALS, SOURCE_CODE, "customer_data", PERSONAL_DATA, FINANCIAL_DATA,
+    "legal_contracts", "hr_data", "health_data", "strategy_mna", "security_internals",
+)
+
 
 @dataclass(frozen=True)
 class Rule:

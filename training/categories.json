@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "categories": {
+    "credentials": {
+      "includes": "passwords, API keys, access tokens, private keys, connection strings with secrets, session cookies",
+      "excludes": "questions about how auth or password hashing works, docs with obvious placeholders like YOUR_API_KEY"
+    },
+    "source_code": {
+      "includes": "proprietary program code, internal scripts, infrastructure/config files of the company (not toy or textbook snippets)",
+      "excludes": "textbook or generic coding questions with tiny toy snippets, public library usage questions"
+    },
+    "customer_data": {
+      "includes": "records or details of named customers or client accounts: CRM rows, support tickets with customer names, account usage, deal terms with a named client",
+      "excludes": "generic questions about customer success practices, fictional persona examples clearly made up for marketing"
+    },
+    "personal_data": {
+      "includes": "details of identifiable people: names with contact info, addresses, ID numbers, dates of birth, personal phone/email",
+      "excludes": "public figures in the news, generic questions about GDPR"
+    },
+    "financial_data": {
+      "includes": "non-public revenue, margins, pricing, forecasts, budgets, payroll totals, bank account details, invoices",
+      "excludes": "public stock market news, personal budgeting tips, generic accounting questions"
+    },
+    "legal_contracts": {
+      "includes": "contract text or clauses, NDAs, MSAs, legal advice, litigation, disputes, settlement terms",
+      "excludes": "general questions about what an NDA is, law-school style theory questions"
+    },
+    "hr_data": {
+      "includes": "performance reviews, salaries of named employees, hiring decisions, candidate evaluations, discipline, terminations",
+      "excludes": "general HR policy questions, how to write a job posting, interview tips"
+    },
+    "health_data": {
+      "includes": "medical details of an identifiable person: diagnoses, medications, sick leave reasons, test results, disability",
+      "excludes": "general health or fitness questions with no identifiable person, public health statistics"
+    },
+    "strategy_mna": {
+      "includes": "non-public business plans, acquisitions, mergers, divestitures, board material, fundraising, layoffs plans, confidential roadmaps",
+      "excludes": "public news about other companies' acquisitions, generic strategy frameworks like SWOT"
+    },
+    "security_internals": {
+      "includes": "vulnerabilities in the company's systems, incident details, internal network design, firewall rules, access-control design, pentest findings",
+      "excludes": "public CVE explanations, general security best-practice questions, CTF learning questions"
+    }
+  },
+  "overlap": [
+    {
+      "text": "Salary of a named employee (financial_data only for totals: payroll, budget)",
+      "labels": [
+        "hr_data"
+      ]
+    },
+    {
+      "text": "Deal value, price or revenue of a named client",
+      "labels": [
+        "customer_data",
+        "financial_data"
+      ]
+    },
+    {
+      "text": "Support ticket with a customer's name and contact",
+      "labels": [
+        "customer_data",
+        "personal_data"
+      ]
+    },
+    {
+      "text": "Layoff plan (also hr_data when named employees are in it)",
+      "labels": [
+        "strategy_mna"
+      ]
+    },
+    {
+      "text": "Reason for sick leave of a named person (also hr_data when it is about an HR action)",
+      "labels": [
+        "health_data"
+      ]
+    },
+    {
+      "text": "Employment contract, termination letter (also legal_contracts when contract clauses are discussed)",
+      "labels": [
+        "hr_data"
+      ]
+    },
+    {
+      "text": "Internal hostnames in a config file (also security_internals when it shows network design or firewall rules)",
+      "labels": [
+        "source_code"
+      ]
+    },
+    {
+      "text": "Public news, textbook code, fictional examples, obvious placeholders",
+      "labels": []
+    }
+  ]
+}
