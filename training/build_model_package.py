@@ -221,16 +221,24 @@ def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_ag
         "files": {name: _sha256(contents[name]) for name in MODEL_FILES}})
 
     card = _model_card(version, gate_set, min_agenscan, seeds, versions, chunk_final, weights, g_map)
-    tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}-new-", dir=out.parent))
+    backup = None
     try:
         for name, data in contents.items():
             (tmp / name).write_bytes(data)
         (tmp / "MANIFEST.json").write_bytes(manifest)
         (tmp / "MODEL_CARD.md").write_text(card, encoding="utf-8")
         if out.exists():
-            shutil.rmtree(out)
+            backup = Path(tempfile.mkdtemp(prefix=f".{out.name}-old-", dir=out.parent))
+            backup.rmdir()
+            out.rename(backup)
         tmp.rename(out)
     except BaseException:
+        if backup is not None and backup.exists() and not out.exists():
+            backup.rename(out)
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
     return _sha256(manifest)
