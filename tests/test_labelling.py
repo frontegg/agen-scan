@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agenscan.readers import claude_export
 from agenscan.remediation import CATEGORY_TITLES
@@ -71,6 +72,23 @@ class QueueTest(unittest.TestCase):
         self.assertIn("keyword:strategy_mna", rows["c2"]["found_by"])
         self.assertIn("rule:credentials", rows["c1"]["found_by"])
         self.assertIn("recall", rows["c2"]["kinds"])
+
+    def test_keywords_match_whole_words(self):
+        def found(text):
+            rows = label_queue.build_queue({("claude_export", "k"): [text]}, random_n=0)
+            return rows[0]["found_by"] if rows else []
+        for text in ("the agenda and the dashboard", "a standard ideal"):
+            self.assertEqual(found(text), [])
+        self.assertIn("keyword:legal_contracts", found("Please sign the NDA today"))
+        self.assertIn("keyword:strategy_mna", found("Prepare the board meeting"))
+        self.assertIn("keyword:strategy_mna", found("two Boards met"))
+
+    def test_rule_hits_are_drawn_before_keyword_hits(self):
+        convs = {("claude_export", f"w{i}"): ["please add the email address"] for i in range(8)}
+        convs[("claude_export", "r1")] = ["id 123-45-6789"]
+        convs[("claude_export", "r2")] = ["id 234-56-7890"]
+        rows = label_queue.build_queue(convs, per_category=2, random_n=0)
+        self.assertEqual(sorted(r["conversation_id"] for r in rows), ["r1", "r2"])
 
     def test_queue_follows_labelling_order(self):
         convs = {("claude_export", "a"): ["our salary review"], ("claude_export", "b"): ["the acquisition plan"]}
@@ -183,7 +201,10 @@ class CliTest(unittest.TestCase):
 
     def test_cli_strips_terminal_escapes(self):
         queue = [_row("e", "a\x1b]52;c;ZXZpbA==\x07b\x1b[31mc\x85d")]
+        queue[0]["conversation_id"] = "id\x1b]52;c;ZXZpbA==\x07\x1b[2Jz"
+        queue[0]["found_by"] = ["rule:\x1b[31mred"]
         _, out = _run_cli(queue, self.path, "q\n")
+        self.assertIn("claude_export/idz  found by: rule:red", out)
         self.assertIn("abcd", out)
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\x85", out)
@@ -194,6 +215,32 @@ class CliTest(unittest.TestCase):
         legend = out.split("\n[page 1/1]\n")[1]
         self.assertNotIn("credentials", legend)
         self.assertIn("9 security_internals", legend)
+
+
+class MainGuardTest(unittest.TestCase):
+    """main() of each tool refuses an output path inside the guard root and writes nothing."""
+
+    def _refused(self, call):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "sanbox"
+            root.mkdir()
+            target = root / "out.jsonl"
+            with mock.patch.object(guard, "_default_root", return_value=root), \
+                    self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(io.StringIO()):
+                call(str(target), tmp)
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertFalse(target.exists())
+            self.assertFalse(Path(str(target) + ".tmp").exists())
+
+    def test_queue_main_refuses_guarded_output(self):
+        self._refused(lambda out, tmp: label_queue.main(["--claude-export", tmp, "--out", out]))
+
+    def test_cli_main_refuses_guarded_output(self):
+        def call(out, tmp):
+            queue = os.path.join(tmp, "queue.jsonl")
+            Path(queue).write_text(json.dumps(_row("a", "hello")) + "\n")
+            label_cli.main([queue, out])
+        self._refused(call)
 
 
 if __name__ == "__main__":

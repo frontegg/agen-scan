@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import sys
 from typing import Iterable
 
@@ -20,7 +21,7 @@ from training.labels import LABELLING_ORDER, text_sha256
 # 6 to 10 words per category. A match is a hint for the person, never a label.
 KEYWORDS = {
     "credentials": ("password", "api key", "token", "secret", "private key", "credential", "connection string"),
-    "source_code": ("function", "def ", "class ", "repository", "pull request", "dockerfile", "stack trace", "refactor"),
+    "source_code": ("function", "def", "class", "repository", "pull request", "dockerfile", "stack trace", "refactor"),
     "customer_data": ("customer", "client account", "crm", "support ticket", "renewal", "churn", "deal", "contract value"),
     "personal_data": ("date of birth", "home address", "phone number", "passport", "national id", "social security",
                       "email address", "full name"),
@@ -34,6 +35,10 @@ KEYWORDS = {
     "security_internals": ("vulnerability", "incident", "pentest", "firewall", "internal network", "access control",
                            "breach", "exploit"),
 }
+
+# Whole words and whole phrases only, case-insensitive. A plural "s" is allowed.
+_KEYWORD_RE = {c: re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")s?\b", re.IGNORECASE)
+               for c, words in KEYWORDS.items()}
 
 
 def conversations(records: Iterable[Record]) -> dict[tuple[str, str], list[str]]:
@@ -49,14 +54,13 @@ def _reasons(texts: list[str]) -> list[str]:
     scanner = Scanner(b"label-queue")  # the hash key is not used
     found: list[str] = []
     joined = "\n".join(texts)
-    low = joined.lower()
     for text in texts:
         for match in scanner.scan(text):
             found.append(f"rule:{match.category}")
     if scanner.looks_like_code(joined):
         found.append("rule:source_code")
-    for category, words in KEYWORDS.items():
-        if any(w in low for w in words):
+    for category, pattern in _KEYWORD_RE.items():
+        if pattern.search(joined):
             found.append(f"keyword:{category}")
     return sorted(set(found))
 
@@ -81,9 +85,11 @@ def build_queue(convs: dict[tuple[str, str], list[str]], per_category: int = 80,
                 row["found_by"].append(item)
 
     for category in LABELLING_ORDER:
-        hits = [k for k in keys if {f"rule:{category}", f"keyword:{category}"} & set(reasons[k])]
-        random.Random(f"{seed}/{category}").shuffle(hits)
-        for key in sorted(hits[:per_category]):
+        by_rule = [k for k in keys if f"rule:{category}" in reasons[k]]
+        by_word = [k for k in keys if f"rule:{category}" not in reasons[k] and f"keyword:{category}" in reasons[k]]
+        random.Random(f"{seed}/{category}/rule").shuffle(by_rule)
+        random.Random(f"{seed}/{category}/keyword").shuffle(by_word)
+        for key in sorted((by_rule + by_word)[:per_category]):  # rule hits first, then keyword hits
             add(key, "recall")
     for key in random.Random(f"{seed}/random").sample(keys, min(random_n, len(keys))):
         add(key, "random", ("random",))

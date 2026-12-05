@@ -50,7 +50,8 @@ def _ask(row: dict, rows: dict, input, output) -> list[str] | None:
     pages, page, ticked = _pages(row["messages"]), 0, set()
     while True:
         print(_header(rows), file=output)
-        print(f"{row['source']}/{row['conversation_id']}  found by: {', '.join(row['found_by'])}", file=output)
+        ident = f"{row['source']}/{row['conversation_id']}"
+        print(clean(f"{ident}  found by: {', '.join(row['found_by'])}"), file=output)
         print(pages[page], file=output)
         print(f"[page {page + 1}/{len(pages)}]", file=output)
         print(_legend(), file=output)
