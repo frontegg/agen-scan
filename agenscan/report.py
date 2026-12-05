@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import tempfile
 from dataclasses import asdict
 from html import escape
 
@@ -189,7 +190,7 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "mcp_servers": result.mcp_servers, "tools": dict(result.tools.most_common(50)),
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
-        "findings": [asdict(f) for f in result.findings[:max_findings]],
+        "findings": [asdict(f) for f in result.findings],
         "findings_omitted": max(0, len(result.findings) - max_findings),
     }
 
@@ -342,7 +343,8 @@ def to_html(doc: dict) -> str:
     trend = f'<div class="months">{trend}</div>' if months else '<p class="mute">No dated findings.</p>'
 
     by_rule_rows: dict = {}
-    for f in doc["findings"]:
+    shown = len(doc["findings"]) - doc["findings_omitted"]  # the HTML shows the first ones; the JSON holds all
+    for f in doc["findings"][:shown]:
         by_rule_rows.setdefault(f["rule_id"], []).append(f)
     rules_html = ""
     for k, v in s["by_rule"].items():
@@ -525,14 +527,45 @@ def to_markdown(doc: dict) -> str:
     return "\n".join(lines).replace("\r", "") + "\n"
 
 
-def write(doc: dict, out_dir: str) -> list[str]:
+def write_all(files: dict, mode: int = 0o600, before_rename=None) -> list[str]:
+    """Write each file to a temp file in its own folder, then rename them all into place.
+
+    `files` maps a full output path to bytes. `before_rename` runs when every temp file is written; it may raise.
+    On any exception (Ctrl-C included) every temp file is removed. An OSError names the file it concerns."""
+    temps: dict[str, str] = {}
+    try:
+        for path, data in files.items():
+            folder = os.path.dirname(path) or "."
+            try:
+                fd, tmp = tempfile.mkstemp(dir=folder, prefix=".agen-scan-", suffix=".tmp")
+            except OSError as exc:
+                raise OSError(exc.errno, exc.strerror, path) from exc
+            temps[path] = tmp
+            with os.fdopen(fd, "wb") as fh:
+                if os.name != "nt":
+                    os.fchmod(fh.fileno(), mode)
+                fh.write(data)
+        if before_rename is not None:
+            before_rename()
+        for path, tmp in temps.items():
+            try:
+                os.replace(tmp, path)
+            except OSError as exc:
+                raise OSError(exc.errno, exc.strerror, path) from exc
+            temps[path] = ""
+    finally:
+        for tmp in temps.values():
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    return list(files)
+
+
+def write(doc: dict, out_dir: str, before_rename=None) -> list[str]:
     os.makedirs(out_dir, exist_ok=True)
-    paths = []
-    for name, content in (("findings.json", json.dumps(doc, indent=2, ensure_ascii=False)),
-                          ("report.md", to_markdown(doc)), ("report.html", to_html(doc))):
-        path = os.path.join(out_dir, name)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        paths.append(path)
-    return paths
+    files = {"findings.json": json.dumps(doc, indent=2, ensure_ascii=False), "report.md": to_markdown(doc),
+             "report.html": to_html(doc)}
+    return write_all({os.path.join(out_dir, n): c.encode("utf-8") for n, c in files.items()},
+                     before_rename=before_rename)

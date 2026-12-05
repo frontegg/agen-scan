@@ -14,7 +14,7 @@ import os
 import zipfile
 from typing import Any, Iterator
 
-from ..records import FILE, PROJECT_DOC, InputError, ReadStats, Record
+from ..records import FILE, PROJECT_DOC, USER, InputError, ReadStats, Record
 from .common import MAX_TEXT, blocks_to_records, speaker
 
 SOURCE = "claude_export"
@@ -86,6 +86,7 @@ def read(path: str) -> tuple[Iterator[Record], ReadStats]:
     records = list(_conversations(conversations, users, stats))
     records.extend(_projects(members.get("projects.json"), users, stats))
     stats.records = len(records)
+    stats.user_records = sum(1 for r in records if r.role == USER)
     if conversations and stats.records == 0:
         raise InputError(
             f"{path}: {len(conversations)} conversations found, 0 records parsed. "

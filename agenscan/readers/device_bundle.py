@@ -70,6 +70,7 @@ def read(path: str) -> tuple[Iterator[Record], ReadStats]:
     for b in bundles:
         records.extend(_read_bundle(_Bundle(b), stats))
     stats.records = len(records)
+    stats.user_records = sum(1 for r in records if r.role == USER)
     if stats.records == 0:
         raise InputError(f"{path}: {len(bundles)} bundles found, 0 records parsed: {dict(stats.unrecognized)}")
     return iter(records), stats
