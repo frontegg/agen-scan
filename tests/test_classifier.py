@@ -513,6 +513,7 @@ class InstallTest(Base):
                 with self.assertRaises(classifier.ClassifierError) as ctx:
                     classifier.load(str(self.dir))
         self.assertNotIsInstance(ctx.exception, classifier.ModelNotInstalled)
+        self.assertIsInstance(ctx.exception, classifier.NumpyError)
         self.assertTrue(str(ctx.exception).startswith("numpy"))
 
     def test_installed_package_folder_is_used(self):
