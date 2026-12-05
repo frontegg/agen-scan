@@ -9,6 +9,14 @@ from agenscan.records import InputError
 from tests import fixtures
 
 
+def body_of(out):
+    # The first line names the temp folder, a random string that can hold any
+    # forbidden substring. Check only the body, which must never hold a value.
+    header, _, body = out.partition("\n")
+    assert header.startswith("shape of "), header
+    return body
+
+
 class ShapeTest(unittest.TestCase):
     def test_shape_has_keys_and_counts_but_no_values(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -17,10 +25,11 @@ class ShapeTest(unittest.TestCase):
                 self.assertIn("conversations.json", out)
                 self.assertIn("$[].chat_messages[].content[].text  <str>", out)
                 self.assertIn("values of $[].chat_messages[].sender: human=2, assistant=1, robot=1", out)
+                body = body_of(out)
                 for secret in (fixtures.AWS_KEY, fixtures.CARD, fixtures.SSN, fixtures.GH_TOKEN, "Dana", "dana@",
                                "acquisition", "Payroll", "salaries", "customers.csv", "deploy", "u1", "c1",
                                "script", "2026-10"):
-                    self.assertNotIn(secret, out)
+                    self.assertNotIn(secret, body)
 
     def test_odd_keys_and_file_names_are_hidden(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -33,8 +42,9 @@ class ShapeTest(unittest.TestCase):
             self.assertIn("<name>.json", out)
             self.assertIn("$.<key>.sender  <str>", out)
             self.assertIn("not JSON", out)
+            body = body_of(out)
             for leak in ("Acme", "dana", "Dana", "xxxx", "secret"):
-                self.assertNotIn(leak, out)
+                self.assertNotIn(leak, body)
 
     def test_bad_path(self):
         with tempfile.TemporaryDirectory() as tmp:
