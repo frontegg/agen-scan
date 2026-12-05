@@ -26,6 +26,29 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -t .
 
+  model:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, numpy: "numpy>=1.26,<3", tests: "discover -s tests -t ." }
+          - { os: ubuntu-latest, numpy: "numpy==1.26.*", tests: "discover -s tests -t ." }
+          # macOS and Windows: one test module per model PR (a missing module is a unittest error).
+          - { os: macos-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier" }
+          - { os: windows-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier" }
+    env:
+      AGENSCAN_REQUIRE_MODEL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install numpy
+        run: python -m pip install "${{ matrix.numpy }}"
+      - name: Model tests
+        run: python -m unittest ${{ matrix.tests }}
+
   package:
     runs-on: ubuntu-latest
     steps:
