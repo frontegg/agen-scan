@@ -1,0 +1,84 @@
+name: release
+
+# Runs only from main: gh workflow run release.yml --ref main -f sha=<commit> -f draft=v1.0.0 -f index=... -f stage=...
+# Both environments (testpypi, pypi) allow only main. One run uploads one wheel.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to check (the release PR head before the merge, the merge commit after it)
+        required: true
+        type: string
+      draft:
+        description: Tag of the draft release that holds the wheels (for example v1.0.0)
+        required: true
+        type: string
+      index:
+        description: Where to publish
+        required: true
+        type: choice
+        options: [testpypi, pypi]
+      stage:
+        description: Which wheel to publish
+        required: true
+        type: choice
+        options: [model, core]
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Download the wheels from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+        run: gh release download "$DRAFT" -p '*.whl' -D wheels --repo "$GITHUB_REPOSITORY"
+      - name: Check the wheels
+        env:
+          STAGE: ${{ inputs.stage }}
+          INDEX: ${{ inputs.index }}
+        run: python .github/scripts/verify_release.py --repo . --wheels wheels --stage "$STAGE" --index "$INDEX" --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-wheel
+          path: out
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.index }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-wheel
+          path: release
+      - name: Check the SHA-256 again
+        working-directory: release
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test "$(ls dist | wc -l)" = 1
+      - name: Upload to TestPyPI
+        if: ${{ inputs.index == 'testpypi' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: release/dist
+      - name: Upload to PyPI
+        if: ${{ inputs.index == 'pypi' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: release/dist
