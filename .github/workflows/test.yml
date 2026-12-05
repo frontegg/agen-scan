@@ -35,8 +35,8 @@ jobs:
           - { os: ubuntu-latest, numpy: "numpy>=1.26,<3", tests: "discover -s tests -t ." }
           - { os: ubuntu-latest, numpy: "numpy==1.26.*", tests: "discover -s tests -t ." }
           # macOS and Windows: the test modules of the model PRs (a missing module is a unittest error).
-          - { os: macos-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier tests.test_evaluate tests.test_scan.ModelScanTest" }
-          - { os: windows-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier tests.test_evaluate tests.test_scan.ModelScanTest" }
+          - { os: macos-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier tests.test_evaluate tests.test_scan.ModelScanTest tests.test_egress" }
+          - { os: windows-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier tests.test_evaluate tests.test_scan.ModelScanTest tests.test_egress" }
     env:
       AGENSCAN_REQUIRE_MODEL: "1"
     steps:
@@ -48,6 +48,9 @@ jobs:
         run: python -m pip install "${{ matrix.numpy }}"
       - name: Model tests
         run: python -m unittest ${{ matrix.tests }}
+      # A fixture-model scan in a new process imports no network module (design §4.6).
+      - name: Import graph
+        run: python -m unittest -v tests.test_egress.EgressTest.test_scan_import_graph_has_no_network_module
 
   package:
     runs-on: ubuntu-latest
