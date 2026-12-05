@@ -153,6 +153,16 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return f'<div class="wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def _state_copy(row: dict, model: dict) -> str:
+    """The sentence for a category row that has no finding. It never says "None found" for an unchecked row."""
+    if row["state"] == "none_found":
+        return "None found."
+    if row["state"] == "sampled":
+        return (f"Checked {model['classified']} of {model['eligible']} conversations. "
+                "None found in that sample.")
+    return "Not scanned. The local model was off."
+
+
 def _sev(s: str) -> str:
     return f'<span class="sev {_e(s)}">{_e(s)}</span>'
 
@@ -307,11 +317,16 @@ def to_html(doc: dict) -> str:
         f'<a href="#{_e(numbers[k][2])}">See the findings &rarr;</a></div>'
         for k, m in MODULES.items() if numbers[k][0])
     top_cat = max((v["findings"] for v in s["by_category"].values()), default=1)
-    cats = "".join(
-        f'<div class="catrow"><div class="row"><a href="#findings">{_e(CATEGORY_TITLES.get(k, k))}</a>'
-        f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users</span></div>'
-        f'<div class="bar"><i class="bg-{_e(v["worst"])}" style="width:{max(2, 100 * v["findings"] // top_cat)}%"></i></div>'
-        f"</div>" for k, v in s["by_category"].items()) or '<p class="mute">None found.</p>'
+    def cat_row(k: str, v: dict) -> str:
+        title = f'<a href="#findings">{_e(CATEGORY_TITLES.get(k, k))}</a>'
+        if v["state"] != "found":
+            return (f'<div class="catrow"><div class="row">{title}'
+                    f'<span class="mute">{_e(_state_copy(v, doc["model"]))}</span></div></div>')
+        return (f'<div class="catrow"><div class="row">{title}'
+                f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users</span></div>'
+                f'<div class="bar"><i class="bg-{_e(v["worst"])}" style="width:{max(2, 100 * v["findings"] // top_cat)}%"></i></div>'
+                f"</div>")
+    cats = "".join(cat_row(k, v) for k, v in s["by_category"].items())
     key_rows = [[_sev(v["severity"]), _e(rule_title(k)), _num(v["findings"]), _num(v["distinct_values"]), _e(v["users"]),
                  f'<a href="#rule-{_e(k)}">Open</a>'] for k, v in list(s["by_rule"].items())[:8]]
     top_users = [[_e(k), f'<span class="critical">{_e(v["critical"])}</span>', f'<span class="high">{_e(v["high"])}</span>',
@@ -499,9 +514,11 @@ def to_markdown(doc: dict) -> str:
              f"- Users: {t['users']}", f"- Conversations: {t['conversations']}", f"- Records scanned: {t['records']}",
              f"- Findings: {t['findings']} (critical {s['by_severity']['critical']}, high {s['by_severity']['high']})",
              f"- Coverage, rules: {doc['coverage']['rules']}", f"- Coverage, local model: {doc['coverage']['model']}",
-             "", "## Risk by category", "", "| Category | Worst | Findings | Users |", "|---|---|---|---|"]
+             "", "## Risk by category", "", "| Category | State | Worst | Conversations | Users |", "|---|---|---|---|---|"]
     for k, v in s["by_category"].items():
-        lines.append(f"| {CATEGORY_TITLES.get(k, k)} | {v['worst']} | {v['findings']} | {v['users']} |")
+        state = "Found" if v["state"] == "found" else _state_copy(v, doc["model"])
+        lines.append(f"| {CATEGORY_TITLES.get(k, k)} | {state} | {v['worst'] or '—'} | {v['conversations']} "
+                     f"| {v['users']} |")
     lines += ["", "## Remediation plan", "", "| When | Area | Action |", "|---|---|---|"]
     for a in doc["plan"]:
         lines.append(f"| {a['horizon']} | {a['category']} | {a['action']} |")
