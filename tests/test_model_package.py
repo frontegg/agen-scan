@@ -67,6 +67,7 @@ def label_maps(null_metrics=True):
 
 
 SEEDS = {"numpy": 1, "random": 2, "torch": 3}
+VERSIONS = {"model2vec": "0.12.1", "torch": "2.9.0", "numpy": "2.3.4", "python": "3.12.7"}
 
 
 class Base(unittest.TestCase):
@@ -79,9 +80,14 @@ class Base(unittest.TestCase):
 
     def build(self, **kw):
         thresholds, gate = label_maps()
-        args = dict(thresholds=thresholds, gate=gate, seeds=SEEDS, min_agenscan="1.0.0")
+        args = dict(thresholds=thresholds, gate=gate, seeds=SEEDS, min_agenscan="1.0.0", versions=VERSIONS)
         args.update(kw)
         return build_model_package(self.src, self.out, "1.0.0rc1", "synthetic", **args)
+
+    def build_into(self, out):
+        thresholds, gate = label_maps()
+        return build_model_package(self.src, out, "1.0.0rc1", "synthetic", thresholds=thresholds, gate=gate,
+                                   seeds=SEEDS, min_agenscan="1.0.0", versions=VERSIONS)
 
     def load(self, name):
         return json.loads((self.out / name).read_text())
@@ -165,9 +171,57 @@ class BuildTests(Base):
     def test_model_card_names_versions_seeds_base_and_gate(self):
         self.build()
         card = (self.out / "MODEL_CARD.md").read_text()
-        for text in ("1.0.0rc1", "bf8b056651a2c21b8d2565580b8569da283cab23", "numpy", "torch", "credentials",
-                     "not_covered"):
+        for text in ("1.0.0rc1", "bf8b056651a2c21b8d2565580b8569da283cab23", "numpy=1", "torch=3", "credentials",
+                     "not_covered", "model2vec 0.12.1", "torch 2.9.0", "numpy 2.3.4", "python 3.12.7"):
             self.assertIn(text, card)
+        self.assertEqual(self.load("MANIFEST.json")["versions"], VERSIONS)
+
+    def test_versions_are_required_for_model2vec_input(self):
+        with self.assertRaises(ValueError):
+            self.build(versions=None)
+        with self.assertRaises(ValueError):
+            self.build(versions={"torch": "2.9.0"})
+
+    def test_rebuild_takes_versions_from_source_manifest(self):
+        self.build()
+        again = self.tmp / "again"
+        thresholds, gate = label_maps()
+        kw = dict(thresholds=thresholds, gate=gate, seeds=SEEDS, min_agenscan="1.0.0")
+        build_model_package(self.out, again, "1.0.0rc1", "synthetic", **kw)
+        self.assertEqual(json.loads((again / "MANIFEST.json").read_text())["versions"], VERSIONS)
+        with self.assertRaises(ValueError):
+            build_model_package(self.out, self.tmp / "x", "1.0.0rc1", "synthetic",
+                                versions={**VERSIONS, "torch": "9"}, **kw)
+
+    def test_refuses_out_dir_that_contains_the_source(self):
+        with self.assertRaises(ValueError):
+            self.build_into(self.tmp)
+        self.assertTrue((self.src / "model.safetensors").is_file())
+        with self.assertRaises(ValueError):
+            self.build_into(self.src)
+
+    def test_refuses_non_empty_out_dir_without_manifest(self):
+        self.out.mkdir()
+        (self.out / "keep.txt").write_text("mine")
+        with self.assertRaises(ValueError):
+            self.build()
+        self.assertEqual((self.out / "keep.txt").read_text(), "mine")
+
+    def test_rebuild_over_an_earlier_package_works(self):
+        first = self.build()
+        (self.out / "stale.txt").write_text("old")
+        self.assertEqual(self.build(), first)
+        self.assertFalse((self.out / "stale.txt").exists())
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".out-")], [])
+
+    def test_write_failure_leaves_the_old_package(self):
+        self.build()
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        with mock.patch.object(Path, "write_text", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.build()
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["out", "src"])
 
     def test_missing_file_is_an_error(self):
         (self.src / "tokenizer.json").unlink()
@@ -265,7 +319,7 @@ class InputsDirTests(Base):
         return inputs
 
     def build_from(self, inputs, **kw):
-        args = dict(seeds=SEEDS, min_agenscan="1.0.0", inputs_dir=inputs)
+        args = dict(seeds=SEEDS, min_agenscan="1.0.0", inputs_dir=inputs, versions=VERSIONS)
         args.update(kw)
         return build_model_package(self.src, self.out, "1.0.0rc1", "synthetic", **args)
 
