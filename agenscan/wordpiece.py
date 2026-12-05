@@ -3,6 +3,13 @@
 It gives the same ids as the Hugging Face `tokenizers` library for the tokenizer.json of the local
 model, so the local model needs numpy only. It reads tokenizer.json from bytes (the loader hashes the
 bytes first) and refuses any other tokenizer kind.
+
+The character classes come from `unicodedata`, so the Unicode version of the Python running the scan
+decides them (3.11 = Unicode 14.0, 3.12 = 15.0, 3.13 = 15.1), and ids can differ between Python versions.
+Measured with Python 3.12 and tokenizers 0.23.3, every code point c in "A{c}B {c} X{c}": 568 of 1,112,064
+give other ids (Python categories Mn 419, Po 117, Cf 20, Ps 4, Pe 4, Pd 2, So 1, Mc 1). The examples
+looked at were added in Unicode 11.0 to 15.0 (U+07FD, U+061D, U+0890, U+11F00). The synthetic and CUAD
+texts give 0 mismatches.
 """
 from __future__ import annotations
 
@@ -16,8 +23,8 @@ _CACHE_LIMIT = 200_000
 def _is_control(ch: str) -> bool:
     if ch in "\t\n\r":
         return False
-    # As the Rust BertNormalizer: every "Other" class (Cc, Cf, Cs, Co, Cn).
-    return unicodedata.category(ch).startswith("C")
+    # As the Rust BertNormalizer: Cc, Cf, Cs and Co. Unassigned code points (Cn) stay.
+    return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co")
 
 
 def _is_whitespace(ch: str) -> bool:
@@ -33,8 +40,8 @@ def _is_punctuation(ch: str) -> bool:
 
 def _is_cjk(cp: int) -> bool:
     return (0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF or 0x20000 <= cp <= 0x2A6DF
-            or 0x2A700 <= cp <= 0x2B73F or 0x2B740 <= cp <= 0x2B81F or 0x2B820 <= cp <= 0x2CEAF
-            or 0xF900 <= cp <= 0xFAFF or 0x2F800 <= cp <= 0x2FA1F)
+            or 0x2A700 <= cp <= 0x2B73F or 0x2B740 <= cp <= 0x2B81F or 0x2B920 <= cp <= 0x2CEAF
+            or 0xF900 <= cp <= 0xFAFF or 0x2F800 <= cp <= 0x2FA1F)  # 0x2B920, not 0x2B820: as Rust
 
 
 def _expect(value, want, what: str) -> None:
@@ -85,7 +92,8 @@ class WordPiece:
                 out.append(" " + ch + " ")
             else:
                 out.append(ch)
-        text = unicodedata.normalize("NFD", "".join(out).lower())
+        # One character at a time, as Rust: str.lower() would apply the Final_Sigma rule (Σ → ς).
+        text = unicodedata.normalize("NFD", "".join(c.lower() for c in "".join(out)))
         return "".join(c for c in text if unicodedata.category(c) != "Mn")
 
     @staticmethod

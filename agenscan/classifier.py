@@ -57,7 +57,15 @@ def _chunk_values() -> dict:
 
 
 def installed(model_dir: str | None) -> bool:
-    return model_dir is not None or importlib.util.find_spec("agenscan_model") is not None
+    """True when --model-dir is given or agenscan_model can be imported. numpy is not part of it.
+
+    A module already in sys.modules imports, so it counts as installed. This check comes before
+    find_spec, which raises ValueError for such a module without a __spec__. _folder() then reads its
+    MODEL_DIR or raises ClassifierError, so load() never lets a ValueError out (exit 1).
+    """
+    if model_dir is not None or sys.modules.get("agenscan_model") is not None:
+        return True
+    return importlib.util.find_spec("agenscan_model") is not None
 
 
 def _sha256(data: bytes) -> str:
