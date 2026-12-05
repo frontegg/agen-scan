@@ -175,6 +175,8 @@ def _vote_scores(clf, texts: list[str]) -> list[float]:
     for text in texts:
         try:
             chunks.extend(clf.chunks(text)[0])
+        except MemoryError:  # never caught (design §4.3)
+            raise
         except Exception:  # as Scorer: a text that cannot be tokenized gives no chunk
             continue
     rows = clf.score(chunks) if chunks else []
@@ -235,9 +237,14 @@ def cmd_tune(args) -> None:
     for name in args.label:
         if name not in CATEGORIES:
             raise Refused(f"unknown label {name!r}; the labels are {', '.join(CATEGORIES)}")
+    first = not path.exists()
+    if first and golden_path.exists():
+        # golden.json is the frozen baseline of an earlier first tune: never overwrite it.
+        raise Refused(f"{golden_path} already exists, but {path} does not. golden.json is the baseline of an "
+                      "earlier first tune and is never overwritten: pass the thresholds.json of that folder, "
+                      "or use a new folder")
     clf = _load(args)
     info = _model_info(clf)
-    first = not path.exists()
     if first:
         try:
             commit = golden.head_commit(REPO)
