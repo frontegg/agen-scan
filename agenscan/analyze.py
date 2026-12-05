@@ -179,8 +179,11 @@ def _model_block(classifier, scorer, reason: Optional[str], user_records: int, s
         "manifest_sha256": classifier.manifest_sha256 if loaded else None,
         "gate_set": classifier.gate_set if loaded else None,
         "model_dir_used": False, "reason": reason, "labels": labels,
+        # user_records == scored + empty + errors + skipped. `skipped`: user messages that the model did not
+        # read: it did not run (see `reason`), or no category is covered in this version.
         "user_records": user_records, "scored": s.scored if s else 0, "empty": s.empty if s else 0,
-        "errors": s.errors if s else 0, "error_types": dict(s.error_types) if s else {},
+        "errors": s.errors if s else 0, "skipped": 0 if s else user_records,
+        "error_types": dict(s.error_types) if s else {},
         "cut": s.cut if s else 0, "chunks": s.chunks if s else 0,
         "tokens_per_record": _percentiles(s.tokens_per_record if s else []),
         "chunks_per_conversation": _percentiles(s.chunks_per_conversation if s else []),

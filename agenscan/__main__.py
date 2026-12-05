@@ -123,13 +123,26 @@ def _install_hint() -> str | None:
     return f"pipx install --force {spec} (or uvx --from {spec} agen-scan)"
 
 
+def _install_it(hint: str) -> str:
+    """`Install it with: <command>`, or `Install it: see ...` when the hint points to the README."""
+    return f"Install it: {hint}" if hint.startswith("see ") else f"Install it with: {hint}"
+
+
+def _reinstall_it(hint: str) -> str:
+    return f"Reinstall it: {hint}" if hint.startswith("see ") else f"Reinstall with {hint}"
+
+
 class _Run:
     """What main() needs to know when the scan stops with an error."""
 
     def __init__(self, args):
         self.args = args
-        self.loaded = False             # the local model loaded: its errors name --model off
+        self.loaded = False             # the local model loaded: an unexpected error names --model off
         self.stage = "reading the export"
+        self.model_step = False         # the local model works in this step: out of memory names --model off
+
+    def step(self, stage: str, model_step: bool = False) -> None:
+        self.stage, self.model_step = stage, model_step
 
 
 def _err(message: str) -> None:
@@ -150,20 +163,21 @@ def _choose_model(args, run: _Run):
         _err(f"this release has no local model: {MODEL_ONLY} categories not scanned, {RULES_ONLY} rules only.")
         return None, "no_model_in_release"
     hint = _install_hint()
+    run.step("loading the local model", model_step=True)
     try:
         clf = classifier.load(args.model_dir)
     except classifier.ModelNotInstalled:
         if args.model == "on":
-            _err(f"error: the local model is not installed. Install it with: {hint}. Or use --model off.")
+            _err(f"error: the local model is not installed. {_install_it(hint)}. Or use --model off.")
             return 2
         _err(f"local model not installed: {MODEL_ONLY} categories not scanned, {RULES_ONLY} rules only. "
-             f"Install it with: {hint}")
+             f"{_install_it(hint)}")
         return None, "not_installed"
     except classifier.ClassifierError as exc:
-        if str(exc).startswith("numpy:"):  # load() names numpy first when it cannot import it
+        if isinstance(exc, classifier.NumpyError):
             _err(f"error: the local model cannot start: {exc}. Install numpy ({hint}), or use --model off.")
         else:
-            _err(f"error: {exc}. Reinstall with {hint} (expected agenscan-model {classifier.PINNED_MANIFEST[0]}), "
+            _err(f"error: {exc}. {_reinstall_it(hint)} (expected agenscan-model {classifier.PINNED_MANIFEST[0]}), "
                  "check --model-dir, or use --model off.")
         return 2
     run.loaded = True
@@ -219,6 +233,7 @@ def _scan(args, run: _Run) -> int:
         if not can_fire(clf):
             _err("local model: no category passed the quality check in this version; scoring skipped.")
 
+    run.step("reading the export")
     read_start = time.monotonic()
     readers = [(claude_export.read, p, "claude_export") for p in args.claude_export]
     readers += [(device_bundle.read, p, "device_bundles") for p in args.device_bundles]
@@ -246,7 +261,8 @@ def _scan(args, run: _Run) -> int:
     if args.forensic:
         records = list(records)          # the forensic pages read the records a second time
     read_seconds = time.monotonic() - read_start
-    run.stage = "scoring"
+    # analyze() runs the rules and, with the model, scores each user message in the same pass.
+    run.step("scoring" if clf is not None else "scanning with the rules", model_step=clf is not None)
     result = analyze(iter(records), clf, args.pseudonymize_users, _progress_printer() if clf else None,
                      total=user_records, model_reason=model_reason)
     model = result.model
@@ -259,6 +275,7 @@ def _scan(args, run: _Run) -> int:
     if model["errors"] > model["user_records"] / 100:
         _err(f"warning: the local model could not score {model['errors']:,} of {model['user_records']:,} user "
              f"messages (first error: {next(iter(model['error_types']))}).")
+    run.step("writing the report")
     doc = report.build(result, read_stats, inputs, forensic=args.forensic)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
@@ -358,7 +375,7 @@ def main(argv=None) -> int:
             print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
             return 130
         except MemoryError:
-            off = " Or use --model off." if run.loaded else ""
+            off = " Or use --model off." if run.model_step else ""
             _err(f"error: out of memory while {run.stage} ({_input_mb(args)} MB). Use a machine with more RAM.{off}")
             return 2
         except Exception as exc:

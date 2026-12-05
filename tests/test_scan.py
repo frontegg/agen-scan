@@ -1,4 +1,5 @@
 import contextlib
+import importlib
 import io
 import json
 import os
@@ -578,8 +579,21 @@ class CliTest(Base):
                 mock.patch.object(classifier, "installed", lambda model_dir: True), mfx.pinned(folder):
             yield fake
 
+    @contextlib.contextmanager
+    def broken_numpy(self):
+        """A numpy whose import raises RuntimeError, as a failed BLAS or Accelerate check does."""
+        root = os.path.join(self.tmp.name, "broken")
+        os.makedirs(os.path.join(root, "numpy"), exist_ok=True)
+        with open(os.path.join(root, "numpy", "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise RuntimeError('BLAS sanity check failed')\n")
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [root, *sys.path]):
+            for name in [m for m in sys.modules if m == "numpy" or m.startswith("numpy.")]:
+                del sys.modules[name]
+            importlib.invalidate_caches()
+            yield
+
     NOT_INSTALLED = ('local model not installed: 6 categories not scanned, 3 rules only. '
-                     'Install it with: see "Local model" in README.md')
+                     'Install it: see "Local model" in README.md')
 
     def test_default_without_model_runs_rules_only(self):
         code, out, err = self.scan()
@@ -594,7 +608,7 @@ class CliTest(Base):
     def test_model_on_without_model_exits_2(self):
         code, _, err = self.scan("--model", "on")
         self.assertEqual(code, 2)
-        self.assertIn('error: the local model is not installed. Install it with: see "Local model" in README.md. '
+        self.assertIn('error: the local model is not installed. Install it: see "Local model" in README.md. '
                       'Or use --model off.', err)
         self.assertTrue(self.no_report())
 
@@ -605,6 +619,12 @@ class CliTest(Base):
         self.assertIn("error: the local model cannot start: numpy: ", err)
         self.assertIn('Install numpy (see "Local model" in README.md), or use --model off.', err)
         self.assertTrue(self.no_report())
+        with self.installed_model(self.model_dir()), self.broken_numpy():
+            code, _, err = self.scan()
+        self.assertEqual(code, 2, err)
+        self.assertIn("error: the local model cannot start: numpy: cannot import numpy (RuntimeError: BLAS sanity "
+                      "check failed)", err)
+        self.assertIn("--model off", err)
 
     def test_model_dir_without_numpy_exits_2(self):
         with mfx.pinned(self.model_dir()), mock.patch.dict(sys.modules, {"numpy": None}):
@@ -636,6 +656,14 @@ class CliTest(Base):
             code, _, err = self.scan()
         self.assertEqual(code, 0, err)
         self.assertIn("local model: no category passed the quality check in this version; scoring skipped.\n", err)
+        model = self.doc()["model"]
+        self.assertEqual((model["user_records"], model["scored"], model["empty"], model["errors"], model["skipped"]),
+                         (2, 0, 0, 0, 2))
+        self.assertEqual(self.doc()["coverage"]["model"],
+                         "Local model potion-8M, agenscan-model 0.0.0rc0 (synthetic check): 2 user messages not "
+                         "scored, because no category is covered in this version. The local model does not read "
+                         "files, project documents or tool results.")
+        self.assertIn("2 user messages not scored, because no category is covered", self.text("report.html"))
         by_cat = self.doc()["summary"]["by_category"]
         self.assertEqual(by_cat["hr_data"]["state"], "not_covered")
         self.assertFalse([f for f in self.doc()["findings"] if f["detector"] == "model"])
@@ -679,6 +707,25 @@ class CliTest(Base):
         self.assertEqual(code, 2)
         self.assertRegex(err, r"error: out of memory while scoring \([\d,]+ MB\)\. Use a machine with more RAM\. "
                               r"Or use --model off\.\n")
+        # Loading the model: the model step, so --model off helps.
+        with mock.patch.object(classifier, "load", side_effect=MemoryError):
+            code, _, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"error: out of memory while loading the local model \([\d,]+ MB\)\. .* "
+                              r"Or use --model off\.\n")
+        # With --model off: the rules pass and the write step name themselves, without --model off.
+        for target, stage in (("agenscan.__main__.analyze", "scanning with the rules"),
+                              ("agenscan.__main__.report.build", "writing the report")):
+            with mock.patch(target, side_effect=MemoryError):
+                code, _, err = self.scan("--model", "off")
+            self.assertEqual(code, 2)
+            self.assertIn(f"error: out of memory while {stage} (", err)
+            self.assertNotIn("Or use --model off", err)
+        # The model loaded, then the write step runs out of memory: the model is not working there.
+        with self.stub(), mock.patch("agenscan.__main__.report.build", side_effect=MemoryError):
+            code, _, err = self.scan()
+        self.assertIn("error: out of memory while writing the report (", err)
+        self.assertNotIn("Or use --model off", err)
 
     def test_unexpected_error_exits_1(self):
         with mock.patch("agenscan.__main__.report.build", side_effect=RuntimeError("boom")):
@@ -733,6 +780,8 @@ class CliTest(Base):
             ("not installed, --model on", ["--model", "on"], lambda: contextlib.nullcontext()),
             ("numpy missing", [], lambda: both(self.installed_model(folder), no_numpy())),
             ("numpy missing, --model-dir", ["--model-dir", folder], lambda: both(mfx.pinned(folder), no_numpy())),
+            ("numpy broken (RuntimeError)", ["--model-dir", folder],
+             lambda: both(mfx.pinned(folder), self.broken_numpy())),
             ("hash or pin", ["--model-dir", folder],
              lambda: mock.patch.object(classifier, "load", side_effect=changed)),
             ("nothing scored", [], lambda: self.stub(self.failing(ValueError("bad")))),
@@ -843,7 +892,7 @@ class CliTest(Base):
         with mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
             code, _, err = self.scan()
         self.assertEqual(code, 0, err)
-        self.assertIn('Install it with: see "Local model" in README.md', err)
+        self.assertIn('Install it: see "Local model" in README.md', err)
         self.assertNotIn("pipx", err)
 
     def test_install_hint_uses_core_version(self):
@@ -953,7 +1002,7 @@ class CliTest(Base):
 
     def test_model_block_keys(self):
         keys = {"enabled", "agenscan", "agenscan_model", "manifest_sha256", "gate_set", "model_dir_used", "reason",
-                "labels", "user_records", "scored", "empty", "errors", "error_types", "cut", "chunks",
+                "labels", "user_records", "scored", "empty", "errors", "skipped", "error_types", "cut", "chunks",
                 "tokens_per_record", "chunks_per_conversation", "seconds", "threads", "threads_trusted", "python",
                 "numpy", "blas", "platform", "peak_rss_mb"}
         with self.stub(), mock.patch.dict(sys.modules, {"resource": None}):
@@ -975,7 +1024,8 @@ class CliTest(Base):
         self.assertEqual(set(model["chunks_per_conversation"]), {"p50", "p95"})
         self.assertEqual(set(model["seconds"]), {"read", "rules", "model"})
         self.assertEqual(set(model["threads"]), set(classifier.THREAD_VARS))
-        self.assertEqual(model["user_records"], model["scored"] + model["empty"] + model["errors"])
+        self.assertEqual(model["user_records"], model["scored"] + model["empty"] + model["errors"] + model["skipped"])
+        self.assertEqual(model["skipped"], 0)
         self.assertTrue(model["platform"].startswith(sys.platform + "-"))
         shutil.rmtree(self.out)
         code, _, err = self.scan("--model", "off")
@@ -985,6 +1035,7 @@ class CliTest(Base):
         self.assertIsNone(model["blas"])
         self.assertIsNone(model["numpy"])
         self.assertEqual((model["enabled"], model["reason"]), (False, "off"))
+        self.assertEqual(model["skipped"], model["user_records"])  # the model did not read them
 
     def test_model_strings_are_escaped(self):
         clf = mfx.stub_classifier(version="<img src=x onerror=alert(1)>", gate_set="<b>set</b>")

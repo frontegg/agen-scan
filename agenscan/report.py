@@ -190,12 +190,15 @@ def _coverage_model(model: dict) -> str:
     """The coverage line of the local model (design §4.8), or the not-scanned sentence."""
     if not model["enabled"]:
         return NOT_SCANNED.get(model["reason"], NOT_SCANNED["off"])
-    return (f"Local model {model_lib.MODEL_NAME}, agenscan-model {model['agenscan_model']} "
-            f"({model['gate_set']} check): {_plural(model['user_records'], 'user message')}: "
+    head = f"Local model {model_lib.MODEL_NAME}, agenscan-model {model['agenscan_model']} ({model['gate_set']} check): "
+    tail = "The local model does not read files, project documents or tool results."
+    if model["skipped"]:  # loaded, but no category is covered: scoring was skipped
+        return (f"{head}{_plural(model['user_records'], 'user message')} not scored, because no category is "
+                f"covered in this version. {tail}")
+    return (f"{head}{_plural(model['user_records'], 'user message')}: "
             f"{model['scored']:,} scored, {model['empty']:,} with no readable text, "
             f"{_plural(model['errors'], 'error')}; {model['cut']:,} cut (over {model_lib.MAX_CHUNKS} chunks or "
-            f"{model_lib.MAX_CHARS:,} characters). The local model does not read files, project documents or "
-            "tool results.")
+            f"{model_lib.MAX_CHARS:,} characters). {tail}")
 
 
 def _sev(s: str) -> str:

@@ -55,6 +55,10 @@ class ModelNotInstalled(ClassifierError):
     """No agenscan_model package and no --model-dir."""
 
 
+class NumpyError(ClassifierError):
+    """numpy is missing or cannot be imported (exit 2). The message starts with "numpy: "."""
+
+
 def _chunk_values() -> dict:
     return {"tokens": CHUNK_TOKENS, "max_chunks": MAX_CHUNKS, "max_chars": MAX_CHARS}
 
@@ -191,8 +195,11 @@ def _import_numpy():
         os.environ[name] = "1"
     try:
         import numpy
-    except ImportError as exc:
-        raise ClassifierError(f"numpy: cannot import numpy ({exc}); the local model needs numpy") from None
+    except MemoryError:
+        raise
+    except Exception as exc:  # ImportError, and a broken numpy (RuntimeError from its BLAS or Accelerate check)
+        raise NumpyError(f"numpy: cannot import numpy ({type(exc).__name__}: {exc}); "
+                         "the local model needs numpy") from None
     if trusted:
         _threads_set_before_numpy = True
     return numpy, trusted
