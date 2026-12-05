@@ -135,10 +135,11 @@ def _file(path: str, content: str) -> tuple[str, bytes]:
     return path, content.encode("utf-8", errors="replace")
 
 
-def build(records: Iterable[Record], model_findings: list, out_dir: str, counts: dict):
+def build(records: Iterable[Record], model_findings: list, out_dir: str, counts: dict, classifier=None):
     """Yield the forensic pages as (path, bytes) pairs. Nothing is written but the folders (mode 0700).
 
-    `counts` is filled in as the pages are made; it is complete when the iterator ends."""
+    `counts` is filled in as the pages are made; it is complete when the iterator ends.
+    `classifier` (the loaded model, if any) gives the threshold of a label and the chunk count of a message."""
     scanner = Scanner(os.urandom(32))
     conv_dir = os.path.join(out_dir, "c")
     os.makedirs(conv_dir, mode=0o700, exist_ok=True)
@@ -198,12 +199,13 @@ def build(records: Iterable[Record], model_findings: list, out_dir: str, counts:
                  f'<a href="#{_e(h["anchor"])}">show</a>'] for h in local]
         model = "".join(f'<span class="tag {_e(f.severity)}">local model: {_e(CATEGORY_TITLES.get(f.category, f.category))}'
                         f"</span> " for f in labels.get(key, []))
+        top = _top_chunks(labels.get(key, []), recs, classifier)
         body = (f"<h1>{_e(title)}</h1>"
                 f'<p class="mute">User <b>{_e(first.user)}</b> · source {_e(first.source)} · '
                 f"{_when(recs[0].timestamp)} to {_when(max(r.timestamp for r in recs))} · "
                 f"{len(recs)} records · ID <code>{_e(key[1])}</code>"
                 + (f" · project {_e(first.project)}" if first.project else "") + f"</p><p>{model}</p>"
-                f"<h2>Findings in this conversation</h2>"
+                f"{top}<h2>Findings in this conversation</h2>"
                 + _table(["Severity", "Detector", "Where", "Tool", "Time", "Mask", "Count", ""], rows)
                 + '<h2>Conversation</h2><p class="mute">A match has a yellow mark. A long block shows its start '
                   "and the text around each match. Assistant thinking is not in the export pages.</p>"
@@ -214,6 +216,32 @@ def build(records: Iterable[Record], model_findings: list, out_dir: str, counts:
     yield _file(os.path.join(out_dir, "index.html"), _index(findings, len(groups), labels, groups))
     yield _file(os.path.join(out_dir, "connectors.html"), _connectors(calls))
     counts.update(pages=pages, findings=len(findings), calls=len(calls))
+
+
+def _top_chunks(items: list, recs: list, classifier) -> str:
+    """Per model label: the score line and the user message that holds the top-scoring chunk.
+
+    WordPiece keeps no character offsets, so the whole message is shown (a long one by the usual windows)."""
+    from .report import model_text
+    out = ""
+    for f in items:
+        threshold = classifier.thresholds.get(f.category) if classifier is not None else None
+        out += (f'<p><b>{_e(CATEGORY_TITLES.get(f.category, f.category))}</b>: '
+                f'{_e(model_text(f.score, threshold))}.</p>')
+        if not f.top or not (0 <= f.top[0] < len(recs)):
+            continue
+        index, chunk = f.top
+        text = recs[index].text
+        total = ""
+        if classifier is not None:
+            try:
+                total = f" of {len(classifier.chunks(text)[0])}"
+            except Exception:
+                total = ""
+        out += (f'<div class="msg"><div class="head"><span class="role user">user</span>'
+                f'<span>Top-scoring chunk: chunk {chunk + 1}{total} of record '
+                f'<a href="#r{index}">#{index}</a></span></div><pre>{render_text(text, [])}</pre></div>')
+    return f"<h2>Local model labels</h2>{out}" if out else ""
 
 
 def _finding_rows(items: list[dict], show_rule: bool) -> list[list[str]]:

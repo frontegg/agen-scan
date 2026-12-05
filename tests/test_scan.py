@@ -1,4 +1,5 @@
 import contextlib
+import html
 import importlib
 import io
 import json
@@ -1010,11 +1011,14 @@ class CliTest(Base):
         }
         self.assertEqual({k: (v["state"], v["detectors"], v["reason"]) for k, v in rows.items()}, want)
         html, md = self.text("report.html"), self.text("report.md")
-        for copy in ("None found.", "1 conversation (local model)", "1 conversation (rules)",
+        recall = ("None found in user messages. The local model finds about 8 in 10 such conversations "
+                  "(checked on 10).")
+        for copy in (recall, "1 conversation (local model)", "1 conversation (rules)",
                      "Not covered in this version (the local model did not pass the quality check)."):
             self.assertIn(copy, html)
             self.assertIn(copy, md)
-        self.assertIn("| HR data | None found. | — | 0 | 0 |", md)
+        self.assertIn(f"| HR data | {recall} | — | 0 | 0 |", md)
+        self.assertIn("| Credentials and secrets | 2 conversations (rules) |", md)
         # --model off: partial rows and the off copy.
         shutil.rmtree(self.out)
         code, _, err = self.scan("--model", "off")
@@ -1024,7 +1028,7 @@ class CliTest(Base):
         self.assertEqual((rows["hr_data"]["state"], rows["hr_data"]["reason"]), ("not_scanned", "off"))
         self.assertEqual(rows["personal_data"]["reason"], "off")  # found by the rules, model not scanned
         html, md = self.text("report.html"), self.text("report.md")
-        for copy in ("None found by the rules. Local model: not scanned.",
+        for copy in ("None found by the rules (code blocks). Local model: not scanned.",
                      "Not scanned. The local model was off (--model off)."):
             self.assertIn(copy, html)
             self.assertIn(copy, md)
@@ -1032,7 +1036,7 @@ class CliTest(Base):
         shutil.rmtree(self.out)
         with self.stub(mfx.stub_classifier(covered={"hr_data"})):
             self.scan()
-        self.assertIn("None found by the rules. Local model: not covered.", self.text("report.md"))
+        self.assertIn("None found by the rules (code blocks). Local model: not covered.", self.text("report.md"))
         self.assertEqual(self.doc()["summary"]["by_category"]["source_code"]["state"], "partial")
 
     def test_coverage_line_and_limits(self):
@@ -1051,6 +1055,141 @@ class CliTest(Base):
         self.assertIn(line, self.text("report.md"))
         self.assertIn("<li>1 user message was cut for the local model (over 8 chunks or 32,768 characters). "
                       "The local model did not read the text after the cut.</li>", self.text("report.html"))
+
+    SCOPE_LINE = "Score from rules and connectors. Local model findings are listed, not scored."
+
+    def md_row(self, title):
+        return next(l for l in self.text("report.md").splitlines() if l.startswith(f"| {title} |"))
+
+    def test_hero_scope_line(self):
+        with self.stub():
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        html, md = self.text("report.html"), self.text("report.md")
+        self.assertIn(f"{self.SCOPE_LINE} 1 of 10 categories not checked.", html)
+        self.assertLess(html.index("class=\"lead\""), html.index(self.SCOPE_LINE))
+        self.assertLess(html.index(self.SCOPE_LINE), html.index('class="dialbox"'))
+        head = md[:md.index("## Risk by category")]
+        self.assertIn(f"{self.SCOPE_LINE} 1 of 10 categories not checked.", head)
+
+    def test_hero_counts_unchecked_categories(self):
+        code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 0, err)
+        # 6 model-only rows are not_scanned; partial rows (rules checked) and credentials do not count.
+        self.assertIn(f"{self.SCOPE_LINE} 6 of 10 categories not checked.", self.text("report.html"))
+        self.assertIn(f"{self.SCOPE_LINE} 6 of 10 categories not checked.", self.text("report.md"))
+        shutil.rmtree(self.out)
+        with self.stub():
+            self.scan()
+        self.assertIn("1 of 10 categories not checked.", self.text("report.md"))  # customer_data
+        shutil.rmtree(self.out)
+        with self.stub(mfx.stub_classifier(covered=set())):
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn("local model: no category passed the quality check in this version; scoring skipped.", err)
+        self.assertIn("6 of 10 categories not checked.", self.text("report.html"))
+        self.assertIn("6 of 10 categories not checked.", self.text("report.md"))
+        shutil.rmtree(self.out)
+        # Every category checked: no count in the line.
+        every = {c for c in CATEGORIES if c != "credentials"}
+        with self.stub(mfx.stub_classifier(covered=every)):
+            self.scan()
+        self.assertIn(f"{self.SCOPE_LINE}\n", self.text("report.md"))
+        self.assertNotIn("categories not checked", self.text("report.md"))
+
+    def test_mixed_category_copy(self):
+        sentence = "None found by the rules (SSN, Israeli ID, email lists). Local model: not scanned."
+        code, _, err = self.scan("--model", "off", export=self.export("hello there"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.doc()["summary"]["by_category"]["personal_data"]["state"], "partial")
+        self.assertIn(sentence, self.text("report.html"))
+        self.assertIn(f"| Personal data | {sentence} |", self.text("report.md"))
+
+    def test_partial_copy_names_category_rules(self):
+        self.scan("--model", "off", export=self.export("hello there"))
+        md = self.text("report.md")
+        for title, rules in (("Personal data", "SSN, Israeli ID, email lists"),
+                             ("Financial data", "payment card number, IBAN"), ("Source code", "code blocks")):
+            self.assertIn(f"| {title} | None found by the rules ({rules}). Local model: not scanned. |", md)
+        shutil.rmtree(self.out)
+        with self.stub(mfx.stub_classifier(covered={"hr_data"})):
+            self.scan(export=self.export("hello there"))
+        self.assertIn("| Financial data | None found by the rules (payment card number, IBAN). "
+                      "Local model: not covered. |", self.text("report.md"))
+
+    def test_none_found_with_model_names_recall(self):
+        with self.stub():
+            self.scan(export=self.export("hello there"))
+        want = ("None found in user messages. The local model finds about 8 in 10 such conversations "
+                "(checked on 10).")
+        self.assertIn(f"| HR data | {want} |", self.text("report.md"))
+        self.assertIn(want, self.text("report.html"))
+        self.assertIn("| Credentials and secrets | None found. |", self.text("report.md"))  # rules only
+
+    def test_found_row_names_a_model_that_did_not_scan(self):
+        with self.stub(mfx.stub_classifier(covered={"strategy_mna"})):
+            self.scan()
+        md = self.text("report.md")
+        self.assertIn("| Personal data | 1 conversation (rules). Local model: not covered. |", md)
+        shutil.rmtree(self.out)
+        self.scan("--model", "off")
+        self.assertIn("| Personal data | 1 conversation (rules). Local model: not scanned. |", self.text("report.md"))
+
+    def test_errors_never_show_plain_none_found(self):
+        class Boom(mfx.StubClassifier):
+            def chunks(self, text):
+                if "boom" in text:
+                    raise KeyError("x")
+                return super().chunks(text)
+        for n, words in ((1, "(1 message could not be scored)"), (2, "(2 messages could not be scored)")):
+            with self.subTest(n), self.stub(mfx.stub_classifier(cls=Boom)):
+                shutil.rmtree(self.out, ignore_errors=True)
+                messages = ["hello there"] + ["boom"] * n
+                code, _, err = self.scan(export=self.export(*messages))
+                self.assertEqual(code, 0, err)
+                doc, md, html = self.doc(), self.text("report.md"), self.text("report.html")
+                self.assertEqual(doc["model"]["errors"], n)
+                checked = [k for k, v in doc["summary"]["by_category"].items()
+                           if v["detectors"].get("model") in ("found", "none_found")]
+                self.assertEqual(len(checked), 8)
+                for k in checked:
+                    row = self.md_row(CATEGORY_TITLES[k])
+                    self.assertIn(words, row)
+                    self.assertNotIn("| None found. |", row)
+                self.assertEqual(html.count(words), 8)
+
+    def test_coverage_view_shows_gate_table(self):
+        with self.stub():
+            self.scan()
+        html = self.text("report.html")
+        view = html[html.index('id="coverage"'):]
+        for head in ("Precision", "Recall", "Positives (n_pos)", "Flagged (n_flagged)", "Gate"):
+            self.assertIn(f"<th>{head}</th>", view)
+        row = re.search(r"<tr><td>HR data</td>(.*?)</tr>", view).group(1)
+        for cell in ("0.90", "0.80", "10", "covered"):
+            self.assertIn(f"<td>{cell}</td>", row)
+        self.assertIn("not_covered", re.search(r"<tr><td>Customer data</td>(.*?)</tr>", view).group(1))
+        shutil.rmtree(self.out)
+        self.scan("--model", "off")
+        self.assertNotIn("<th>Precision</th>", self.text("report.html"))
+
+    def test_model_finding_shows_threshold(self):
+        with self.stub():
+            self.scan("--forensic")
+        self.assertIn("threshold 0.5; a score, not a probability", self.text("report.html"))
+        self.assertIn("local model label, score ", self.text("report.html"))
+        self.assertIn("no evidence or mask", self.text("report.html"))
+        pages = os.listdir(os.path.join(self.out, "forensic", "c"))
+        joined = "".join(self.text(os.path.join("forensic", "c", p)) for p in pages)
+        self.assertIn("threshold 0.5; a score, not a probability), no evidence or mask", joined)
+
+    def test_risk_explanation_says_model_is_medium(self):
+        with self.stub():
+            self.scan()
+        sentence = ('Local model findings are medium, so they do not feed the "Sensitive data" or '
+                    '"Spread across users" drivers.')
+        self.assertIn(html.escape(sentence), self.text("report.html"))
+        self.assertIn(sentence, self.text("report.md"))
 
 
 class ModelAnalyzeTest(Base):
@@ -1261,6 +1400,29 @@ class ModelScanTest(Base):
         model = [f for f in self.doc()["findings"] if f["detector"] == "model"]
         self.assertEqual([(f["rule_id"], f["severity"], f["score"]) for f in model],
                          [("model:hr_data", "medium", 0.9991)])
+
+    def test_forensic_shows_top_chunk(self):
+        folder = os.path.join(self.tmp.name, "exp")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "conversations.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"uuid": "c1", "name": "n", "account": {"uuid": "u1"}, "chat_messages": [
+                {"uuid": "m1", "sender": "human", "created_at": "2026-10-01T10:00:00Z", "text": "hello hello"},
+                {"uuid": "m2", "sender": "human", "created_at": "2026-10-01T10:00:01Z",
+                 "text": "salary review for the team"}]}], fh)
+        code, err = self.scan(folder, "--forensic")
+        self.assertEqual(code, 0, err)
+        page = os.path.join(self.out, "forensic", "c", "claude_export-c1.html")
+        with open(page, encoding="utf-8") as fh:
+            html = fh.read()
+        self.assertIn("Top-scoring chunk", html)
+        shown = html[html.index("Top-scoring chunk"):html.index("<h2>Conversation</h2>")]
+        self.assertIn("salary review for the team", shown)
+        self.assertNotIn("hello hello", shown)
+        self.assertIn("chunk 1 of 1", shown)
+        self.assertIn('href="#r1"', shown)
+        self.assertIn("threshold 0.5; a score, not a probability", html)
+        with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
+            self.assertNotIn("salary review", fh.read())
 
     def test_model_dir_with_bad_hash_exits_2(self):
         path = os.path.join(self.model, "model.safetensors")
