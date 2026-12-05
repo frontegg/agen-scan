@@ -9,7 +9,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from agenscan import report
 from agenscan.__main__ import main
-from agenscan.analyze import analyze, mcp_server_of, summarize
+from agenscan.analyze import RULE_CATEGORIES, analyze, mcp_server_of, summarize
+from agenscan.remediation import CATEGORY_TITLES
+from agenscan.rules import CATEGORIES
 from agenscan.llm import OllamaClassifier, OllamaError, validate
 from agenscan.readers import claude_export, device_bundle
 from agenscan.remediation import build_plan, rule_title
@@ -202,6 +204,96 @@ class ReportTest(Base):
         doc = report.build(analyze(self.records()), {}, [], max_findings=1)
         self.assertGreater(doc["findings_omitted"], 0)
         self.assertIn("more findings are in findings.json", report.to_html(doc))
+
+
+class CategoryStateTest(Base):
+    def by_cat(self, **kw):
+        return summarize(analyze(self.records(), **kw))["by_category"]
+
+    def doc(self, result):
+        return report.build(result, {}, [])
+
+    def test_every_category_has_a_row(self):
+        result = analyze(self.records())
+        by_cat = summarize(result)["by_category"]
+        self.assertEqual(set(by_cat), set(CATEGORIES))
+        self.assertEqual(len(by_cat), 10)
+        doc = self.doc(result)
+        html, md = report.to_html(doc), report.to_markdown(doc)
+        for title in CATEGORY_TITLES.values():
+            self.assertIn(title.replace("&", "&amp;"), html)
+            self.assertIn(f"| {title} |", md)
+        self.assertIn("| Category | State | Worst | Conversations | Users |", md)
+
+    def test_rule_categories(self):
+        self.assertEqual(RULE_CATEGORIES, {"credentials", "personal_data", "financial_data", "source_code"})
+
+    def test_rules_only_run_marks_model_categories_not_scanned(self):
+        by_cat = self.by_cat()
+        row = by_cat["hr_data"]
+        self.assertEqual((row["state"], row["reason"], row["findings"]), ("not_scanned", "off", 0))
+        self.assertEqual(row["detectors"], {"model": "not_scanned"})
+        self.assertEqual(by_cat["credentials"]["state"], "found")
+        self.assertEqual(by_cat["credentials"]["detectors"], {"rule": "found"})
+        self.assertNotIn("model", by_cat["credentials"]["detectors"])
+        self.assertIsNone(by_cat["credentials"]["reason"])
+        html = report.to_html(self.doc(analyze(self.records())))
+        self.assertIn("Not scanned. The local model was off.", html)
+
+    def test_sampled_model_run_does_not_say_none_found(self):
+        result = analyze(self.records())
+        result.model.update(enabled=True, classified=300, eligible=900)
+        by_cat = summarize(result)["by_category"]
+        self.assertEqual(by_cat["hr_data"]["state"], "sampled")
+        self.assertEqual(by_cat["hr_data"]["detectors"], {"model": "sampled"})
+        doc = self.doc(result)
+        copy = "Checked 300 of 900 conversations. None found in that sample."
+        self.assertIn(copy, report.to_html(doc))
+        self.assertIn(copy, report.to_markdown(doc))
+        result.model.update(classified=900)
+        by_cat = summarize(result)["by_category"]
+        self.assertEqual((by_cat["hr_data"]["state"], by_cat["hr_data"]["reason"]), ("none_found", None))
+
+    def test_model_finding_makes_the_row_found(self):
+        MockOllama.replies = {"acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "high"})}
+        clf = OllamaClassifier(self.url, "qwen2.5:7b")
+        row = self.by_cat(classifier=clf)["strategy_mna"]
+        self.assertEqual((row["state"], row["detectors"]), ("found", {"model": "found"}))
+
+    def test_worst_is_null_for_empty_rows(self):
+        by_cat = self.by_cat()
+        empty = [k for k, v in by_cat.items() if v["findings"] == 0]
+        self.assertTrue(empty)
+        for k in empty:
+            self.assertIsNone(by_cat[k]["worst"])
+            self.assertEqual((by_cat[k]["users"], by_cat[k]["conversations"]), (0, 0))
+        self.assertIn("credentials", by_cat)
+        self.assertIsNotNone(by_cat["credentials"]["worst"])
+
+    def test_rows_without_scan_have_no_chip_and_sort_last(self):
+        by_cat = self.by_cat()
+        states = [v["state"] for v in by_cat.values()]
+        first_other = next(i for i, s in enumerate(states) if s != "found")
+        self.assertTrue(all(s != "found" for s in states[first_other:]))
+        tail = [k for k, v in by_cat.items() if v["state"] != "found"]
+        self.assertEqual(tail, [c for c in CATEGORIES if c in tail])
+        html = report.to_html(self.doc(analyze(self.records())))
+        row = html.split("HR data</a>")[1].split('<div class="catrow">')[0]
+        self.assertNotIn('class="sev', row)
+        self.assertNotIn('class="bar"', row)
+        md = report.to_markdown(self.doc(analyze(self.records())))
+        self.assertIn("| HR data | Not scanned. The local model was off. | — | 0 | 0 |", md)
+
+    def test_remediation_skips_empty_categories(self):
+        doc = self.doc(analyze(self.records()))
+        self.assertNotIn("HR data", {a["category"] for a in doc["plan"]})
+        plan = build_plan({"by_category": {"hr_data": {"findings": 0, "users": 0, "worst": None}}}, False)
+        self.assertEqual({a["category"] for a in plan}, {"General"})
+
+    def test_empty_run_says_none_found_only_for_rules(self):
+        by_cat = summarize(analyze([]))["by_category"]
+        self.assertEqual(by_cat["credentials"]["state"], "none_found")
+        self.assertEqual(by_cat["personal_data"]["state"], "not_scanned")
 
 
 class CliTest(Base):

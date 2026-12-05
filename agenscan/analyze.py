@@ -12,10 +12,12 @@ from typing import Iterable, Optional
 
 from .llm import OllamaClassifier
 from .records import MCP_SERVER, OUTBOUND_ROLES, TOOL_CALL, USER, Record
-from .rules import CRITICAL, HIGH, LOW, MEDIUM, SEVERITIES, SOURCE_CODE, Scanner
+from .rules import CATEGORIES, CRITICAL, CREDENTIALS, HIGH, LOW, MEDIUM, RULES, SEVERITIES, SOURCE_CODE, Scanner
 
 SENSITIVITY_TO_SEVERITY = {"high": HIGH, "medium": MEDIUM, "low": LOW}
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
+# The categories that have a rule check. `source_code` comes from the code-block check, not from RULES.
+RULE_CATEGORIES = frozenset(r.category for r in RULES) | {SOURCE_CODE}
 
 
 @dataclass
@@ -238,11 +240,40 @@ def analyze(records: Iterable[Record], classifier: Optional[OllamaClassifier] = 
                   scanner.truncated, flat(connectors), flat(hosts), scanner.placeholders)
 
 
+def _model_state(result: Result) -> tuple[str, Optional[str]]:
+    """What the Ollama run says about a category that has no model finding: (value, reason)."""
+    model = result.model
+    if not model["enabled"]:
+        return "not_scanned", "off"
+    if model["classified"] < model["eligible"]:
+        return "sampled", None
+    return "none_found", None
+
+
+def _category_state(category: str, found: dict, result: Result) -> tuple[str, dict, Optional[str]]:
+    """The state, the per-detector values and the reason of one category row."""
+    detectors: dict = {}
+    reason = None
+    if category in RULE_CATEGORIES:
+        detectors["rule"] = "found" if "rule" in found else "none_found"
+    if category != CREDENTIALS:  # credentials is rules-only by design
+        if "model" in found:
+            detectors["model"] = "found"
+        else:
+            detectors["model"], reason = _model_state(result)
+    values = set(detectors.values())
+    for state in ("found", "sampled", "not_scanned"):
+        if state in values:
+            return state, detectors, reason if "not_scanned" in values else None
+    return "none_found", detectors, None
+
+
 def summarize(result: Result) -> dict:
     """Aggregates for the report. Counts and IDs only."""
     by_sev = Counter(f.severity for f in result.findings)
     by_cat: dict = defaultdict(lambda: {"findings": 0, "users": set(), "conversations": set(), "worst": LOW,
                                         "rules": Counter()})
+    detected: dict = defaultdict(set)
     by_user: dict = defaultdict(lambda: {"findings": 0, "critical": 0, "high": 0, "categories": set()})
     secrets: dict = defaultdict(lambda: {"distinct": set(), "users": set(), "occurrences": 0})
     for f in result.findings:
@@ -251,6 +282,7 @@ def summarize(result: Result) -> dict:
         c["users"].add(f.user)
         c["conversations"].add((f.source, f.conversation_id))
         c["rules"][f.rule_id] += 1
+        detected[f.category].add(f.detector)
         if RANK[f.severity] < RANK[c["worst"]]:
             c["worst"] = f.severity
         u = by_user[f.user]
@@ -278,6 +310,19 @@ def summarize(result: Result) -> dict:
             by_month[f.timestamp[:7]][f.severity] += 1
         if f.severity in (CRITICAL, HIGH):
             at_risk.add(f.user)
+    # Rows with findings first (worst, then most findings); then the rows with none, in CATEGORIES order.
+    found = sorted(by_cat.items(), key=lambda kv: (RANK[kv[1]["worst"]], -kv[1]["findings"]))
+    others = [c for c in CATEGORIES if c not in by_cat]
+    by_category = {}
+    for k, v in found:
+        state, detectors, reason = _category_state(k, detected[k], result)
+        by_category[k] = {"findings": v["findings"], "users": len(v["users"]),
+                          "conversations": len(v["conversations"]), "worst": v["worst"],
+                          "rules": dict(v["rules"]), "state": state, "detectors": detectors, "reason": reason}
+    for k in others:
+        state, detectors, reason = _category_state(k, set(), result)
+        by_category[k] = {"findings": 0, "users": 0, "conversations": 0, "worst": None, "rules": {},
+                          "state": state, "detectors": detectors, "reason": reason}
     return {
         "by_rule": {k: {"findings": v["findings"], "users": len(v["users"]), "distinct_values": len(v["distinct"]),
                         "occurrences": v["occurrences"], "severity": v["severity"], "category": v["category"]}
@@ -285,10 +330,7 @@ def summarize(result: Result) -> dict:
         "by_month": {m: dict(c) for m, c in sorted(by_month.items())},
         "users_at_risk": len(at_risk),
         "by_severity": {s: by_sev.get(s, 0) for s in SEVERITIES},
-        "by_category": {k: {"findings": v["findings"], "users": len(v["users"]),
-                            "conversations": len(v["conversations"]), "worst": v["worst"],
-                            "rules": dict(v["rules"])}
-                        for k, v in sorted(by_cat.items(), key=lambda kv: (RANK[kv[1]["worst"]], -kv[1]["findings"]))},
+        "by_category": by_category,
         "by_user": {k: {"findings": v["findings"], "critical": v["critical"], "high": v["high"],
                         "categories": sorted(v["categories"])}
                     for k, v in sorted(by_user.items(),
