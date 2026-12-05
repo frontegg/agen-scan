@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Check the release wheels before they are published (stdlib only).
+
+Runs no code from a wheel or from PyPI: constants are read with ast.literal_eval on
+the source text, wheels are opened with zipfile only, and `pip download` is always
+`--no-deps --only-binary=:all:`. Nothing is installed or imported.
+"""
+import argparse
+import ast
+import base64
+import csv
+import hashlib
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from email.parser import Parser
+from pathlib import Path, PurePosixPath
+
+MAX_MODEL_WHEEL_BYTES = 100 * 1024 * 1024
+MODEL_FILES = ("model.safetensors", "head.safetensors", "tokenizer.json",
+               "config.json", "thresholds.json", "gate.json")
+MODEL_PACKAGE_FILES = frozenset(MODEL_FILES) | {"MANIFEST.json", "MODEL_CARD.md", "__init__.py"}
+DIST_INFO_FILES = frozenset({"METADATA", "WHEEL", "RECORD", "top_level.txt"})
+ENTRY_POINTS = ["[console_scripts]", "agen-scan = agenscan.__main__:main"]
+GATE_SET = "hand-labelled"
+TESTPYPI_INDEX = "https://test.pypi.org/simple/"
+
+
+# --- constants, read from source text -------------------------------------------------
+
+def _literal(path: Path, name: str):
+    """The literal value of top-level `name = ...` in `path`; the file is never run."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            found = ast.literal_eval(node.value)
+    if found is None and not _assigns(tree, name):
+        raise ValueError(f"{path} has no top-level {name}")
+    return found
+
+
+def _assigns(tree, name):
+    return any(isinstance(n, (ast.Assign, ast.AnnAssign)) and any(
+        isinstance(t, ast.Name) and t.id == name
+        for t in (n.targets if isinstance(n, ast.Assign) else [n.target])) for n in tree.body)
+
+
+def read_constants(repo: Path) -> dict:
+    """{"version", "PINNED_MANIFEST" (None or (version, sha256)), "model_version" (or None)}."""
+    repo = Path(repo)
+    classifier = repo / "agenscan" / "classifier.py"
+    model_init = repo / "packaging" / "agenscan-model" / "agenscan_model" / "__init__.py"
+    pinned = None
+    if classifier.is_file() and model_init.parent.is_dir():
+        pinned = _literal(classifier, "PINNED_MANIFEST")
+        if pinned is not None:
+            if not (isinstance(pinned, (tuple, list)) and len(pinned) == 2
+                    and all(isinstance(x, str) for x in pinned)):
+                raise ValueError("PINNED_MANIFEST must be None or (version, sha256)")
+            pinned = tuple(pinned)
+    return {
+        "version": _literal(repo / "agenscan" / "__init__.py", "__version__"),
+        "PINNED_MANIFEST": pinned,
+        "model_version": _literal(model_init, "__version__") if model_init.is_file() else None,
+    }
+
+
+# --- wheel helpers --------------------------------------------------------------------
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _record_hash(data: bytes) -> str:
+    return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+
+
+def _read_wheel(whl: Path):
+    """({name: bytes} of the files, [problems]). Reads bytes only; never extracts."""
+    problems, files = [], {}
+    with zipfile.ZipFile(whl) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            parts = PurePosixPath(name).parts
+            if name.startswith("/") or ".." in parts:
+                problems.append(f"unsafe path in the wheel: {name}")
+                continue
+            if name in files:
+                problems.append(f"duplicate entry in the wheel: {name}")
+            files[name] = z.read(info)
+    return files, problems
+
+
+def _dist_info(files):
+    return sorted({n.split("/")[0] for n in files if n.split("/")[0].endswith(".dist-info")})
+
+
+def _check_dist_info(files, core: bool):
+    problems = []
+    dirs = _dist_info(files)
+    if len(dirs) != 1:
+        return [f"expected one *.dist-info directory, found {dirs}"], None
+    d = dirs[0]
+    for name in files:
+        parts = name.split("/")
+        if parts[0] != d or len(parts) == 1:
+            continue
+        rel = "/".join(parts[1:])
+        ok = (rel in DIST_INFO_FILES
+              or (len(parts) == 2 and re.match(r"(LICENSE|NOTICE)", rel))
+              or (parts[1] == "licenses" and len(parts) > 2)
+              or (core and rel == "entry_points.txt"))
+        if not ok:
+            problems.append(f"not allowed in {d}: {rel}")
+    if core and f"{d}/entry_points.txt" in files:
+        lines = [x.strip() for x in files[f"{d}/entry_points.txt"].decode("utf-8", "replace").splitlines()
+                 if x.strip()]
+        if lines != ENTRY_POINTS:
+            problems.append(f"entry_points.txt must be exactly the agen-scan console script, got {lines}")
+    for required in DIST_INFO_FILES:
+        if f"{d}/{required}" not in files:
+            problems.append(f"{d}/{required} is missing")
+    return problems, d
+
+
+def _check_record(files, d):
+    record = files.get(f"{d}/RECORD")
+    if record is None:
+        return []
+    problems, listed = [], {}
+    for row in csv.reader(io.StringIO(record.decode("utf-8", "replace"))):
+        if len(row) >= 2 and row[0]:
+            listed[row[0]] = row[1]
+    for name, data in files.items():
+        if name == f"{d}/RECORD":
+            continue
+        if name not in listed:
+            problems.append(f"RECORD does not list {name}")
+        elif listed[name] != _record_hash(data):
+            problems.append(f"RECORD hash does not match the bytes of {name}")
+    for name in listed:
+        if name not in files:
+            problems.append(f"RECORD lists {name}, which is not in the wheel")
+    return problems
+
+
+def _metadata(files, d):
+    return Parser().parsestr(files.get(f"{d}/METADATA", b"").decode("utf-8", "replace"))
+
+
+def _extra_model_pins(meta):
+    return [r.replace(" ", "") for r in meta.get_all("Requires-Dist") or []
+            if re.search(r"""extra\s*==\s*["']model["']""", r)]
+
+
+def _git_files(repo: Path, subdir: str):
+    done = subprocess.run(["git", "ls-files", "-z", subdir], cwd=repo, capture_output=True, check=True)
+    return {n for n in done.stdout.decode().split("\0") if n}
+
+
+# --- the checks -----------------------------------------------------------------------
+
+def check_core_wheel(whl, repo, consts) -> list:
+    whl, repo = Path(whl), Path(repo)
+    files, problems = _read_wheel(whl)
+    more, d = _check_dist_info(files, core=True)
+    problems += more
+    if d is None:
+        return problems
+    problems += _check_record(files, d)
+    meta = _metadata(files, d)
+    if meta.get("Version") != consts["version"]:
+        problems.append(f"core version {meta.get('Version')} != agenscan.__version__ {consts['version']}")
+    pinned = consts["PINNED_MANIFEST"]
+    pins = _extra_model_pins(meta)
+    if pinned is None:
+        if pins:
+            problems.append(f"core-only release, but the model extra is pinned: {pins}")
+    elif pins != [f'agenscan-model=={pinned[0]};extra=="model"']:
+        problems.append(f'model extra must be exactly agenscan-model=={pinned[0]}, got {pins}')
+    tracked = _git_files(repo, "agenscan")
+    package = {n for n in files if not n.startswith(d + "/")}
+    for name in sorted(package - tracked):
+        problems.append(f"{name} is in the wheel but not tracked by git")
+    for name in sorted(tracked - package):
+        problems.append(f"{name} is tracked by git but missing from the wheel")
+    for name in sorted(package & tracked):
+        if files[name] != (repo / name).read_bytes():
+            problems.append(f"{name} differs from the file at the release commit")
+    return problems
+
+
+def check_model_wheel(whl, repo, consts) -> list:
+    whl, repo = Path(whl), Path(repo)
+    pinned = consts["PINNED_MANIFEST"]
+    if pinned is None:
+        return ["PINNED_MANIFEST is None, so no model wheel is expected"]
+    files, problems = _read_wheel(whl)
+    more, d = _check_dist_info(files, core=False)
+    problems += more
+    if d is None:
+        return problems
+    problems += _check_record(files, d)
+    if whl.stat().st_size >= MAX_MODEL_WHEEL_BYTES:
+        problems.append(f"model wheel is {whl.stat().st_size} bytes, not under "
+                        f"{MAX_MODEL_WHEEL_BYTES // (1024 * 1024)} MB")
+    version = _metadata(files, d).get("Version")
+    if version != pinned[0]:
+        problems.append(f"model version {version} != PINNED_MANIFEST version {pinned[0]}")
+    if consts.get("model_version") not in (None, pinned[0]):
+        problems.append(f"agenscan_model.__version__ {consts['model_version']} != "
+                        f"PINNED_MANIFEST version {pinned[0]}")
+    prefix = "agenscan_model/"
+    package = {n for n in files if not n.startswith(d + "/")}
+    outside = sorted(n for n in package if not n.startswith(prefix))
+    for name in outside:
+        problems.append(f"{name} is outside agenscan_model/")
+    present = {n[len(prefix):] for n in package if n.startswith(prefix)}
+    for name in sorted(present - MODEL_PACKAGE_FILES):
+        problems.append(f"unexpected file in agenscan_model/: {name}")
+    for name in sorted(MODEL_PACKAGE_FILES - present):
+        problems.append(f"agenscan_model/{name} is missing")
+    source = repo / "packaging" / "agenscan-model" / "agenscan_model" / "__init__.py"
+    if prefix + "__init__.py" in files and files[prefix + "__init__.py"] != source.read_bytes():
+        problems.append("agenscan_model/__init__.py differs from the file at the release commit")
+    manifest_bytes = files.get(prefix + "MANIFEST.json")
+    if manifest_bytes is None:
+        return problems
+    if _sha256(manifest_bytes) != pinned[1]:
+        problems.append("MANIFEST.json SHA-256 != PINNED_MANIFEST")
+    try:
+        listed = json.loads(manifest_bytes)["files"]
+    except (ValueError, KeyError, TypeError):
+        return problems + ["MANIFEST.json has no readable files map"]
+    if not isinstance(listed, dict) or set(listed) != set(MODEL_FILES):
+        problems.append(f"MANIFEST.json files must be exactly {sorted(MODEL_FILES)}")
+        listed = listed if isinstance(listed, dict) else {}
+    for name in MODEL_FILES:
+        data = files.get(prefix + name)
+        if data is not None and listed.get(name) != _sha256(data):
+            problems.append(f"{name} does not match its MANIFEST.json hash")
+    gate = files.get(prefix + "gate.json")
+    if gate is not None:
+        try:
+            gate_set = json.loads(gate).get("gate_set")
+        except (ValueError, AttributeError):
+            gate_set = None
+        if gate_set != GATE_SET:
+            problems.append(f'gate.json gate_set must be "{GATE_SET}", got {gate_set!r}')
+    return problems
+
+
+# --- the job --------------------------------------------------------------------------
+
+def download_model_wheel(version: str, dest: Path, index: str) -> Path:
+    """Fetch the published model wheel for the core hotfix check. Never installs it."""
+    cmd = [sys.executable, "-m", "pip", "download", "--no-deps", "--only-binary=:all:",
+           "-d", str(dest), f"agenscan-model=={version}"]
+    if index == "testpypi":
+        cmd += ["--index-url", TESTPYPI_INDEX]
+    subprocess.run(cmd, check=True)
+    found = sorted(Path(dest).glob("agenscan_model-*.whl"))
+    if len(found) != 1:
+        raise RuntimeError(f"expected one agenscan_model wheel in {dest}, found {found}")
+    return found[0]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo", default=".", type=Path, help="checkout of the release commit")
+    ap.add_argument("--wheels", required=True, type=Path, help="directory with the draft release wheels")
+    ap.add_argument("--stage", required=True, choices=("model", "core"))
+    ap.add_argument("--index", default="pypi", choices=("pypi", "testpypi"))
+    ap.add_argument("--out", required=True, type=Path, help="gets dist/<wheel> and SHA256SUMS")
+    args = ap.parse_args(argv)
+
+    consts = read_constants(args.repo)
+    pinned = consts["PINNED_MANIFEST"]
+    wheels = sorted(args.wheels.glob("*.whl"))
+    core = [w for w in wheels if w.name.startswith("agenscan-")]
+    model = [w for w in wheels if w.name.startswith("agenscan_model-")]
+    problems = [f"unknown wheel in the draft: {w.name}" for w in wheels if w not in core + model]
+    if len(core) > 1 or len(model) > 1:
+        problems.append(f"more than one wheel of a kind in the draft: {[w.name for w in wheels]}")
+    if pinned is None:
+        print("variant: core only")
+        if args.stage == "model":
+            problems.append("stage=model, but this release is core only")
+        if model:
+            problems.append("a model wheel is in the draft, but this release is core only")
+    else:
+        print(f"variant: model {pinned[0]}")
+    for whl in core:
+        problems += [f"{whl.name}: {p}" for p in check_core_wheel(whl, args.repo, consts)]
+    checked_model = None
+    if pinned is not None:
+        if model:
+            checked_model = model[0]
+        elif args.stage == "model":
+            problems.append("stage=model, but the draft has no model wheel")
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    checked_model = download_model_wheel(pinned[0], Path(tmp), args.index)
+                except (subprocess.CalledProcessError, RuntimeError) as exc:
+                    problems.append(f"cannot fetch the published agenscan-model=={pinned[0]}: {exc}")
+                if checked_model is not None:
+                    problems += [f"published {checked_model.name}: {p}"
+                                 for p in check_model_wheel(checked_model, args.repo, consts)]
+                checked_model = None
+    if checked_model is not None:
+        problems += [f"{checked_model.name}: {p}" for p in check_model_wheel(checked_model, args.repo, consts)]
+    staged = model if args.stage == "model" else core
+    if len(staged) != 1:
+        problems.append(f"the draft must hold exactly one {args.stage} wheel, found {[w.name for w in staged]}")
+    if problems:
+        print("verify failed:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        return 1
+    dist = args.out / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    whl = staged[0]
+    shutil.copyfile(whl, dist / whl.name)
+    (args.out / "SHA256SUMS").write_text(f"{_sha256((dist / whl.name).read_bytes())}  dist/{whl.name}\n")
+    print(f"verify ok: {whl.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
