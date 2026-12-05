@@ -94,6 +94,17 @@ class WordPieceTest(unittest.TestCase):
         self.assertEqual(wp.encode("Bo\u0301ard"), [8])
         self.assertEqual(wp.encode("hello中board"), [5, 1, 8])
         self.assertEqual(wp.encode("[sep]"), [1, 1, 1])
+        # Reference ids from tokenizers 0.23.3 (Rust BertNormalizer).
+        self.assertEqual(wp.encode("\u039f\u0394\u039f\u03a3"), [1])  # ΟΔΟΣ
+        self.assertEqual(wp.encode("board\u0378"), [1])  # unassigned (Cn) stays: no "board"
+        self.assertEqual(wp.encode("\u0378"), [1])
+        self.assertEqual(wp.encode("hello\U0002B830board"), [1])  # not CJK in Rust: no split
+        self.assertEqual(wp.encode("hello\U0002B920board"), [5, 1, 8])  # CJK in Rust: split
+        # Rust lowercases one character at a time: Σ → σ, never the final ς of str.lower().
+        doc = json.loads(fx.tokenizer_bytes())
+        doc["model"]["vocab"]["##\u03c3"] = len(fx.VOCAB)
+        sigma = WordPiece(json.dumps(doc).encode())
+        self.assertEqual(sigma.encode("board\u03a3"), [8, len(fx.VOCAB)])
 
     def test_refuses_other_tokenizer_kinds(self):
         doc = json.loads(fx.tokenizer_bytes())
@@ -509,6 +520,21 @@ class InstallTest(Base):
         fake.MODEL_DIR = self.dir
         with fx.pinned(self.dir), mock.patch.dict(sys.modules, {"agenscan_model": fake}), \
                 mock.patch("importlib.util.find_spec", return_value=object()):
+            self.assertEqual(classifier.verified_manifest(None)["version"], "0.0.0rc0")
+
+    def test_module_without_spec_gives_classifier_errors_only(self):
+        """An agenscan_model in sys.modules without __spec__ (find_spec raises ValueError for it)."""
+        fake = types.ModuleType("agenscan_model")
+        self.assertIsNone(fake.__spec__)
+        with fx.pinned(self.dir), mock.patch.dict(sys.modules, {"agenscan_model": fake}):
+            self.assertTrue(classifier.installed(None))
+            for call in (classifier.load, lambda: classifier.verified_manifest(None)):
+                with self.assertRaises(classifier.ClassifierError) as ctx, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    call()
+                self.assertNotIsInstance(ctx.exception, classifier.ModelNotInstalled)
+                self.assertIn("agenscan_model", str(ctx.exception))
+            fake.MODEL_DIR = self.dir
             self.assertEqual(classifier.verified_manifest(None)["version"], "0.0.0rc0")
 
     def test_verified_manifest_needs_no_numpy(self):
