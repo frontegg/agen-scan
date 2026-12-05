@@ -1,4 +1,5 @@
 """The agenscan-model package format and its build tool (stdlib only, synthetic inputs)."""
+import ast
 import hashlib
 import json
 import struct
@@ -398,8 +399,12 @@ class PackageDataTests(unittest.TestCase):
                          ["*.json", "*.safetensors", "*.md"])
         self.assertEqual(data["project"]["name"], "agenscan-model")
 
-    def test_pinned_manifest_is_none_for_the_release_check(self):
-        self.assertIsNone(classifier.PINNED_MANIFEST)
+    def test_pinned_manifest_is_a_literal_pair_for_the_release_check(self):
+        pin = ast.literal_eval(next(
+            n.value for n in ast.parse((ROOT / "agenscan/classifier.py").read_text()).body
+            if isinstance(n, ast.Assign) and n.targets[0].id == "PINNED_MANIFEST"))
+        self.assertEqual(pin, classifier.PINNED_MANIFEST)
+        self.assertRegex(pin[1], r"^[0-9a-f]{64}$")
         self.assertEqual((classifier.MAX_CHARS, classifier.CHUNK_TOKENS, classifier.MAX_CHUNKS),
                          (32_768, 512, 8))
 
