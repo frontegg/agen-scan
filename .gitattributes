@@ -1,0 +1,2 @@
+# Hashed byte for byte (golden texts_sha256): no line-end conversion.
+training/golden/texts.json -text

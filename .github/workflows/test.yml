@@ -34,9 +34,9 @@ jobs:
         include:
           - { os: ubuntu-latest, numpy: "numpy>=1.26,<3", tests: "discover -s tests -t ." }
           - { os: ubuntu-latest, numpy: "numpy==1.26.*", tests: "discover -s tests -t ." }
-          # macOS and Windows: one test module per model PR (a missing module is a unittest error).
-          - { os: macos-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier" }
-          - { os: windows-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier" }
+          # macOS and Windows: the test modules of the model PRs (a missing module is a unittest error).
+          - { os: macos-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier tests.test_evaluate" }
+          - { os: windows-latest, numpy: "numpy>=1.26,<3", tests: "tests.test_classifier tests.test_evaluate" }
     env:
       AGENSCAN_REQUIRE_MODEL: "1"
     steps:
