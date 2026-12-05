@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 from agenscan import classifier
@@ -24,6 +25,7 @@ GATE_KEYS = ("precision", "precision_low", "precision_high", "recall", "recall_l
              "n_pos", "n_flagged", "false_alarm", "gate")
 GATES = ("covered", "not_covered")
 SEED_NAMES = ("numpy", "random", "torch")
+VERSION_NAMES = ("model2vec", "torch", "numpy", "python")
 
 
 def _sha256(data: bytes) -> str:
@@ -103,7 +105,7 @@ def _check_pair(thresholds: dict, gate: dict) -> None:
             raise ValueError(f"{name}: threshold {value!r} is not a number with at most 2 decimals")
 
 
-def _model_card(version, gate_set, min_agenscan, seeds, chunk, weights, gate_map) -> str:
+def _model_card(version, gate_set, min_agenscan, seeds, versions, chunk, weights, gate_map) -> str:
     lines = [
         f"# agenscan-model {version}", "",
         "Local model for AgenScan: a static-embedding classifier (model2vec) with a small head.", "",
@@ -114,7 +116,8 @@ def _model_card(version, gate_set, min_agenscan, seeds, chunk, weights, gate_map
         f"- Weights SHA-256: {weights}",
         f"- Chunk: {chunk['tokens']} tokens, at most {chunk['max_chunks']} chunks, "
         f"at most {chunk['max_chars']} characters",
-        "- Seeds: " + ", ".join(f"{k}={seeds[k]}" for k in sorted(seeds)), "",
+        "- Seeds: " + ", ".join(f"{k}={seeds[k]}" for k in sorted(seeds)),
+        "- Library versions: " + ", ".join(f"{k} {versions[k]}" for k in VERSION_NAMES), "",
         "## Gate", "",
         "| Category | Gate | Precision | Recall | Positives |", "|---|---|---|---|---|",
     ]
@@ -127,15 +130,44 @@ def _model_card(version, gate_set, min_agenscan, seeds, chunk, weights, gate_map
     return "\n".join(lines)
 
 
+def _check_versions(versions) -> dict:
+    if not isinstance(versions, dict) or set(versions) != set(VERSION_NAMES) or not all(
+            isinstance(v, str) and v for v in versions.values()):
+        raise ValueError(f"versions must map {sorted(VERSION_NAMES)} to strings, got {versions!r}")
+    return dict(versions)
+
+
+def _resolve_versions(src: Path, versions) -> dict:
+    """`versions=` for raw model2vec input; the source MANIFEST.json for an already-built package."""
+    config = json.loads(_read_input(src, "config.json"))
+    if "head_config" in config:
+        if versions is None:
+            raise ValueError("versions= is required for model2vec input")
+        return _check_versions(versions)
+    manifest_path = src / "MANIFEST.json"
+    old = json.loads(manifest_path.read_text(encoding="utf-8")).get("versions") if manifest_path.is_file() else None
+    if old is None:
+        raise ValueError(f"{manifest_path} has no versions to take over")
+    old = _check_versions(old)
+    if versions is not None and _check_versions(versions) != old:
+        raise ValueError(f"versions {versions} differ from the source MANIFEST.json versions {old}")
+    return old
+
+
 def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_agenscan: str,
                         seeds: dict, inputs_dir=None, thresholds=None, gate=None, chunk=None,
-                        stale_rows: int = 0) -> str:
+                        stale_rows: int = 0, versions: dict | None = None) -> str:
     """Write the package folder `out_dir`; return the SHA-256 of its MANIFEST.json."""
     src, out = Path(src_dir), Path(out_dir)
-    if out.resolve() == src.resolve() or (inputs_dir is not None and out.resolve() == Path(inputs_dir).resolve()):
-        raise ValueError("out_dir must be a new folder, not an input folder")
+    out_real = out.resolve()
+    for label, folder in (("src_dir", src), ("inputs_dir", None if inputs_dir is None else Path(inputs_dir))):
+        if folder is not None and (out_real == folder.resolve() or out_real in folder.resolve().parents):
+            raise ValueError(f"out_dir {out} is, or contains, {label} {folder}")
+    if out.exists() and (not out.is_dir() or (any(out.iterdir()) and not (out / "MANIFEST.json").is_file())):
+        raise ValueError(f"out_dir {out} is not empty and holds no MANIFEST.json (not an earlier package)")
     if set(seeds) != set(SEED_NAMES):
         raise ValueError(f"seeds must be {sorted(SEED_NAMES)}, got {sorted(seeds)}")
+    versions = _resolve_versions(src, versions)
     model = _read_input(src, "model.safetensors")
     head_in = _read_input(src, "head.safetensors")
     tokenizer = _read_input(src, "tokenizer.json")
@@ -185,15 +217,20 @@ def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_ag
                 "config.json": config, "thresholds.json": t_bytes, "gate.json": g_bytes}
     manifest = _json_bytes({
         "format": 1, "version": version, "categories": list(CATEGORIES), "min_agenscan": min_agenscan,
-        "gate_set": gate_set, "chunk": chunk_final,
+        "gate_set": gate_set, "chunk": chunk_final, "versions": versions,
         "files": {name: _sha256(contents[name]) for name in MODEL_FILES}})
 
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    for name, data in contents.items():
-        (out / name).write_bytes(data)
-    (out / "MANIFEST.json").write_bytes(manifest)
-    (out / "MODEL_CARD.md").write_text(
-        _model_card(version, gate_set, min_agenscan, seeds, chunk_final, weights, g_map), encoding="utf-8")
+    card = _model_card(version, gate_set, min_agenscan, seeds, versions, chunk_final, weights, g_map)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
+    try:
+        for name, data in contents.items():
+            (tmp / name).write_bytes(data)
+        (tmp / "MANIFEST.json").write_bytes(manifest)
+        (tmp / "MODEL_CARD.md").write_text(card, encoding="utf-8")
+        if out.exists():
+            shutil.rmtree(out)
+        tmp.rename(out)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     return _sha256(manifest)
