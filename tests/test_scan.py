@@ -413,6 +413,45 @@ class WriteTest(Base):
         self.assertEqual(code, 130)
         self.assertEqual(os.listdir(self.out), [])
 
+    def scan_forensic(self, patch_target, **kw):
+        with mock.patch(patch_target, **kw):
+            return self.scan("--forensic")
+
+    def tree(self):
+        return [os.path.join(d, n) for d, _, ns in os.walk(self.out) for n in ns]
+
+    def test_interrupt_with_forensic_leaves_nothing(self):
+        def boom(*a, **k):
+            names = [os.path.basename(p) for p in self.tree()]
+            self.assertTrue(len(names) > 3 and all(n.endswith(".tmp") for n in names), names)
+            raise KeyboardInterrupt
+        code, err = self.scan_forensic("agenscan.report.os.replace", new=boom)
+        self.assertEqual(code, 130)
+        self.assertEqual(self.tree(), [])
+
+    def test_before_rename_failure_renames_nothing(self):
+        def stop():
+            raise RuntimeError("tripped")
+        with mock.patch("agenscan.__main__.report.write_all",
+                        side_effect=lambda pairs, **k: report.write_all(pairs, before_rename=stop)):
+            with self.assertRaises(RuntimeError):
+                self.scan("--forensic")
+        self.assertEqual(self.tree(), [])
+
+    def test_interrupt_in_the_rename_loop_does_not_claim_no_report(self):
+        real, calls = os.replace, []
+
+        def second_boom(a, b):
+            calls.append(b)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            real(a, b)
+        code, err = self.scan_forensic("agenscan.report.os.replace", new=second_boom)
+        self.assertEqual(code, 130)
+        self.assertNotIn("no report was written", err)
+        self.assertIn("not complete", err)
+        self.assertEqual([p for p in self.tree() if p.endswith(".tmp")], [])
+
     def test_leftover_tmp_does_not_block_next_scan(self):
         os.makedirs(self.out)
         with open(os.path.join(self.out, ".agen-scan-stray.tmp"), "w") as fh:

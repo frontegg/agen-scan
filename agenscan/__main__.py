@@ -133,15 +133,20 @@ def _scan(args) -> int:
         records = list(records)          # the forensic pages read the records a second time
     result = analyze(iter(records), classifier, args.llm_max, args.pseudonymize_users, progress)
     doc = report.build(result, read_stats, inputs, forensic=args.forensic)
+    counts: dict = {}
+    lab = os.path.join(args.out, "forensic")
+    pairs = report.files(doc, args.out)
     try:
-        for path in report.write(doc, args.out):
-            print(f"wrote {path}", file=sys.stderr)
         if args.forensic:
-            lab = os.path.join(args.out, "forensic")
-            counts = forensic.build(records, result.findings, lab)
+            pairs = itertools.chain(pairs, forensic.build(records, result.findings, lab, counts))
+        # One barrier for every file: no rename until all temp files exist. PR 8 passes the egress check here.
+        paths = report.write_all(pairs, before_rename=None)
     except OSError as exc:
         print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
         return 2
+    for path in paths:
+        if os.path.dirname(path) == args.out:
+            print(f"wrote {path}", file=sys.stderr)
     if args.forensic:
         print(f"wrote {lab}/index.html: {counts['pages']} conversation pages, {counts['findings']} matches, "
               f"{counts['calls']} tool calls. These pages hold prompt text and secrets.", file=sys.stderr)
@@ -157,7 +162,7 @@ def main(argv=None) -> int:
         try:
             return _scan(args)
         except KeyboardInterrupt:
-            print("interrupted: no report was written", file=sys.stderr)
+            print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
             return 130
     if args.command == "inspect":
         try:

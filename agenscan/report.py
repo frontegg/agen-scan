@@ -527,14 +527,16 @@ def to_markdown(doc: dict) -> str:
     return "\n".join(lines).replace("\r", "") + "\n"
 
 
-def write_all(files: dict, mode: int = 0o600, before_rename=None) -> list[str]:
+def write_all(files, mode: int = 0o600, before_rename=None) -> list[str]:
     """Write each file to a temp file in its own folder, then rename them all into place.
 
-    `files` maps a full output path to bytes. `before_rename` runs when every temp file is written; it may raise.
-    On any exception (Ctrl-C included) every temp file is removed. An OSError names the file it concerns."""
+    `files` is a dict, or any iterable of (full output path, bytes) pairs; pairs stream to temp files one by one.
+    `before_rename` runs when every temp file is written; it may raise.
+    On any exception (Ctrl-C included) every temp file is removed. An OSError names the file it concerns.
+    Atomic per file, not per set: a failure during the rename loop can leave the files already renamed."""
     temps: dict[str, str] = {}
     try:
-        for path, data in files.items():
+        for path, data in (files.items() if isinstance(files, dict) else files):
             folder = os.path.dirname(path) or "."
             try:
                 fd, tmp = tempfile.mkstemp(dir=folder, prefix=".agen-scan-", suffix=".tmp")
@@ -560,12 +562,16 @@ def write_all(files: dict, mode: int = 0o600, before_rename=None) -> list[str]:
                     os.remove(tmp)
                 except OSError:
                     pass
-    return list(files)
+    return list(temps)
+
+
+def files(doc: dict, out_dir: str) -> list[tuple[str, bytes]]:
+    """The report files as (path, bytes) pairs. Nothing is written."""
+    os.makedirs(out_dir, exist_ok=True)
+    named = {"findings.json": json.dumps(doc, indent=2, ensure_ascii=False), "report.md": to_markdown(doc),
+             "report.html": to_html(doc)}
+    return [(os.path.join(out_dir, n), c.encode("utf-8")) for n, c in named.items()]
 
 
 def write(doc: dict, out_dir: str, before_rename=None) -> list[str]:
-    os.makedirs(out_dir, exist_ok=True)
-    files = {"findings.json": json.dumps(doc, indent=2, ensure_ascii=False), "report.md": to_markdown(doc),
-             "report.html": to_html(doc)}
-    return write_all({os.path.join(out_dir, n): c.encode("utf-8") for n, c in files.items()},
-                     before_rename=before_rename)
+    return write_all(files(doc, out_dir), before_rename=before_rename)
