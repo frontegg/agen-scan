@@ -1,5 +1,6 @@
 """Release workflow checks: the YAML as text, and verify_release.py on wheels built here."""
 import base64
+import contextlib
 import csv
 import hashlib
 import importlib.util
@@ -441,8 +442,10 @@ class MainTests(unittest.TestCase):
         for w in wheels:
             (draft / w.name).write_bytes(w.read_bytes())
         out = self.tmp / "out"
-        code = self.mod.main(["--repo", str(fx.repo), "--wheels", str(draft), "--stage", stage,
-                              "--out", str(out), *extra])
+        # verify_release.py prints progress lines to stdout; keep the suite output clean.
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = self.mod.main(["--repo", str(fx.repo), "--wheels", str(draft), "--stage", stage,
+                                  "--out", str(out), *extra])
         return code, out
 
     def test_stage_wheel_and_sums_are_written(self):
