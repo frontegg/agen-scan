@@ -11,7 +11,7 @@ import time
 import traceback
 
 import agenscan
-from . import classifier, forensic, report, shape
+from . import classifier, egress, forensic, report, shape
 from .analyze import RULE_CATEGORIES, analyze
 from .records import InputError, ReadStats
 from .readers import claude_api_dump, claude_export, device_bundle
@@ -140,6 +140,7 @@ class _Run:
         self.loaded = False             # the local model loaded: an unexpected error names --model off
         self.stage = "reading the export"
         self.model_step = False         # the local model works in this step: out of memory names --model off
+        self.guarded = False            # this run entered egress.guard(): a set egress.tripped is its own
 
     def step(self, stage: str, model_step: bool = False) -> None:
         self.stage, self.model_step = stage, model_step
@@ -181,6 +182,7 @@ def _choose_model(args, run: _Run):
                  "check --model-dir, or use --model off.")
         return 2
     run.loaded = True
+    egress.loaded = True  # a block from now on names --model off
     threads = os.environ.get(classifier.THREAD_VARS[0], "unset")
     trusted = "trusted" if clf.threads_trusted else "not trusted"
     blas = classifier.platform_info()["blas"] or "unknown"
@@ -222,7 +224,13 @@ def _scan(args, run: _Run) -> int:
     except OSError as exc:
         print(f"error: cannot write to the report folder {args.out}: {exc}", file=sys.stderr)
         return 2
-    # PR 8: egress.guard() starts here, before the model loads.
+    run.guarded = True
+    with egress.guard():  # before the model loads: numpy is imported inside the guard (design §4.6)
+        return _guarded_scan(args, run)
+
+
+def _guarded_scan(args, run: _Run) -> int:
+    """Model decision, load, read, analyze and write. Runs inside egress.guard()."""
     chosen = _choose_model(args, run)
     if isinstance(chosen, int):
         return chosen
@@ -284,8 +292,8 @@ def _scan(args, run: _Run) -> int:
     try:
         if args.forensic:
             pairs = itertools.chain(pairs, forensic.build(records, result.findings, lab, counts, clf))
-        # One barrier for every file: no rename until all temp files exist. PR 8 passes the egress check here.
-        report.write_all(pairs, before_rename=None)
+        # One barrier for every file: no rename until all temp files exist, and none after a blocked call.
+        report.write_all(pairs, before_rename=egress.check)
     except OSError as exc:
         print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
         return 2
@@ -360,6 +368,13 @@ def _bug(exc: Exception, run: _Run) -> None:
         _err(f"  {short}:{tb.tb_lineno}")
 
 
+def _blocked(event: str, module: str, after_load: bool) -> int:
+    """The exit-4 line (design §4.6). Event and module only: the call's arguments can hold host names."""
+    off = " Use --model off to scan with the rules only." if after_load else ""
+    _err(f"error: {event} from {module} was blocked during the scan. This is a bug: report it with this line.{off}")
+    return 4
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     removed = _removed_option(argv)
@@ -370,17 +385,22 @@ def main(argv=None) -> int:
     if args.command == "scan":
         run = _Run(args)
         try:
-            return _scan(args, run)
+            code = _scan(args, run)
+        except egress.Blocked as exc:
+            return _blocked(*(egress.tripped or (exc.event, exc.module, run.loaded)))
         except KeyboardInterrupt:
             print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
-            return 130
+            code = 130
         except MemoryError:
             off = " Or use --model off." if run.model_step else ""
             _err(f"error: out of memory while {run.stage} ({_input_mb(args)} MB). Use a machine with more RAM.{off}")
-            return 2
+            code = 2
         except Exception as exc:
             _bug(exc, run)
-            return 1
+            code = 1
+        if run.guarded and egress.tripped is not None:  # code caught the Blocked: the trip still wins
+            return _blocked(*egress.tripped)
+        return code
     if args.command == "inspect":
         try:
             print(shape.describe(args.path))

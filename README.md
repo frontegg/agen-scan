@@ -10,9 +10,10 @@ It writes a CISO dashboard with a risk score, an action plan and drill-downs.
 
 **The scan runs on this machine.** Detection uses open rules and an optional
 local model: a small classifier (about 30 MB) that runs with numpy on one CPU
-core. No AI service sees the data. This development version does not yet block
-network and process calls inside the scan process; that guard comes before
-1.0.0. Until then, run the scan on a machine that you trust.
+core. No AI service sees the data. During a scan, a guard in the scan process
+blocks network and process calls from Python code and stops the scan (exit 4).
+[Safety design](#safety-design) tells what the guard does not cover and how to
+check a scan yourself.
 
 > **Status: 1.0.0 in development; tag v0.1.0 = the Ollama release.**
 > Licence: Apache-2.0.
@@ -72,7 +73,8 @@ flowchart LR
 ```
 
 1. **Get the data.** One of three inputs (see below). This step talks to
-   claude.ai or to the Compliance API. The scan steps do not need the internet.
+   claude.ai or to the Compliance API. The scan steps do not need the internet:
+   a guard blocks network and process calls during the scan (exit 4).
 2. **Read.** Each reader turns its input into the same `Record`. A reader counts
    what it skipped and what it did not recognize. An unknown shape stops the scan.
 3. **Detect.** The rules run on each record that the organization sent: user
@@ -291,9 +293,12 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 | Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` |
 | The report cannot be written | 2 | `error: cannot write <path>: <reason>` |
 | Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |
+| A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model loaded, also `Use --model off to scan with the rules only.` No report. |
 | Ctrl-C | 130 | No report. |
 
-Every exit-2 message about the local model names `--model off`.
+Every exit-2 message about the local model names `--model off`. Exit 4 wins
+over the other codes: when code caught a blocked call and the scan then stopped
+for another reason, the scan still stops with exit 4.
 
 ### The report
 
@@ -369,13 +374,47 @@ Each category in the report has a state (`summary.by_category` in `findings.json
 - The model files are checked before use: one pinned hash of `MANIFEST.json` in
   the code, and the hash of each file in the manifest. The model never
   downloads a file.
-- This development version has no egress guard in the scan process yet (planned
-  before 1.0.0). The numpy extra adds numpy only.
+- **Egress guard.** During `scan` (with and without the local model), a Python
+  audit hook blocks these calls: socket connect, send to an address
+  (`sendto`, `sendmsg`), bind, DNS and address lookups (`getaddrinfo`,
+  `gethostbyname`, `gethostbyaddr`, `getnameinfo`), and new processes
+  (`subprocess`, `os.system`, `os.exec*`, `os.posix_spawn*`, `os.spawn*`,
+  `os.fork`, `os.forkpty`, `os.startfile`). The guard starts before the local
+  model imports numpy. A blocked call stops the scan with exit 4 and no report,
+  also when code catches the error: the scan checks a flag before it writes the
+  report. The fetch commands (`fetch-export`, `fetch-claude`) use the network
+  and run without the guard.
+- **What the guard is not.** It stops accidental network and process calls from
+  Python code: agenscan, its readers and the Python code of numpy. It is not a
+  barrier against malicious code in the same process. `ctypes` calls, native
+  code (C code in numpy) and code that runs when Python starts (`.pth` files,
+  `sitecustomize`) are outside it. It does not block traffic on a socket that
+  was open before the scan, or a new process started through `multiprocessing`
+  with the "spawn" method.
+- The `model` extra adds numpy and `agenscan-model` only. numpy is a range
+  (`numpy>=1.26,<3`) with no hash pin: a numpy release inside the range that we
+  did not test is not checked.
+- Network monitor check (zero connections during a scan, on macOS, Linux and
+  Windows): **not done yet.** It is required before the 1.0.0 release.
 - A matched value is never written. The report shows a mask (first two and last
   two characters) and a keyed hash. The key lives in memory for one run.
 - All report text is HTML-escaped. Report files are written with mode `0600`.
 - Every reader counts what it skipped and what it did not recognize. An input
   with an unknown shape stops the scan. It does not give a clean report.
+
+### Check that the scan stays on this computer
+
+1. Install agen-scan (and the local model, if you use it). Get the export.
+2. Disconnect this computer from all networks (airplane mode, or remove the
+   cable).
+3. Run the scan: `agen-scan scan --claude-export /path/to/export --out report`.
+4. Make sure that the scan ends with exit 0 and that `report/report.html`
+   opens. The local model line in the output shows that the model ran.
+5. Connect the computer again.
+
+For a second check, run a network monitor during a scan. On Linux:
+`strace -f -e trace=network agen-scan scan …` shows every network system call
+of the scan process.
 
 ## The risk score
 
@@ -409,6 +448,7 @@ so they do not add to the score. The code is `risk_score` in
 | `agenscan/claude_api.py` | Compliance API fetch (Claude Enterprise) |
 | `agenscan/rules.py` | The open detection rules and the placeholder filter |
 | `agenscan/classifier.py`, `agenscan/wordpiece.py` | The local model: integrity check, tokenizer, scoring |
+| `agenscan/egress.py` | The egress guard: blocks network and process calls during a scan |
 | `agenscan/analyze.py` | Findings, connectors, hosts, summaries, risk score |
 | `agenscan/remediation.py` | The fixed remediation playbook |
 | `agenscan/branding.py`, `agenscan/brand/` | Agen.co logo, fonts and the mapping from a finding to an Agen.co module |
@@ -447,6 +487,7 @@ Rules for a change:
 |---|---|
 | Rules, analysis, report, command line | Unit tests on synthetic data |
 | Local model runtime | Unit tests with a small fixture model (with and without numpy). The 1.0.0rc1 candidate was run on synthetic data. |
+| Egress guard | Unit tests: each blocked call, exit 4 with no report (also when code catches the error), fetch commands not blocked, no network module imported by a scan. Linux, macOS and Windows in CI. **The network monitor check per operating system is not done yet.** |
 | Device collector (`collect.sh`), MCP inventory and device reader | Unit tests, and one real macOS device with Claude Code and Codex (run as the user, not as root) |
 | Docker scan (rules only, `network_mode: none`) | Run end to end on synthetic data |
 | Organization export download (`./agen-scan`, `fetch-export`) | Unit tests. A real manifest was read. A direct download does not work: the links need a browser login. **The browser path is not yet run end to end.** |
@@ -470,6 +511,8 @@ To report a problem, share the `model` block and the output of
 | Flags everything | `labels.<name>.threshold` beside the finding `score`; `gate_set` | Report it; use `--model off` |
 | Exit 2, hash or pin | The error line (it names the folder), `agen-scan --version` | Reinstall with the command in the message |
 | Exit 1 | The error line and the code lines, `agen-scan --version` | Report it; use `--model off`. Use `AGEN_SCAN_DEBUG=1` only on your own machine |
+| Exit 4 | The error line (it names the blocked call and the module) | Report it with the line; use `--model off` |
+| Verify no egress | — | Do the steps in [Check that the scan stays on this computer](#check-that-the-scan-stays-on-this-computer); run a network monitor during a scan |
 | "could not score any message" or "N user messages" warning | The first error class on stderr; `error_types` | Report it with the `model` block |
 
 ## Upgrade from 0.1
