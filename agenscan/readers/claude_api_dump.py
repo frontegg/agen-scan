@@ -37,6 +37,11 @@ def read(path: str) -> tuple[Iterator[Record], ReadStats]:
     stats = ReadStats()
     if not os.path.isfile(os.path.join(path, "manifest.json")):
         raise InputError(f"{path}: manifest.json not found. This is not an agen-scan fetch-claude dump.")
+    manifest = _load(os.path.join(path, "manifest.json"), stats)
+    notes = manifest.get("notes") if isinstance(manifest, dict) else None
+    # The fetch gaps (user list or sessions not read, --max-chats reached): the report's limits box shows them.
+    stats.warnings.extend(f"fetch-claude: {note}" for note in (notes if isinstance(notes, list) else [])
+                          if isinstance(note, str) and note)
     users = _load(os.path.join(path, "users.json"), stats) or {}
     records: list[Record] = []
     for sub, handler in (("chats", _chat), ("sessions", _session)):

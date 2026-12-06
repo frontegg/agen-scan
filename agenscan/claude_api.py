@@ -50,6 +50,13 @@ def _retry_wait(status: int, headers, backoff: float) -> float | None:
     return backoff if status in RETRY_STATUS else None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would send the key to another URL: never follow one. urllib then raises the 3xx as HTTPError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Client:
     def __init__(self, key: str, base_url: str = DEFAULT_BASE, timeout: int = 300, max_retries: int = 6,
                  sleep=None):
@@ -63,6 +70,7 @@ class Client:
         self.max_retries = max_retries
         self._sleep = sleep  # None: time.sleep, looked up at each wait
         self.requests = 0
+        self._opener = urllib.request.build_opener(_NoRedirect)
 
     def _wait(self, seconds: float) -> None:
         (self._sleep or time.sleep)(seconds)
@@ -76,12 +84,15 @@ class Client:
             req = urllib.request.Request(url, headers={"x-api-key": self._key, "anthropic-version": API_VERSION})
             self.requests += 1
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with self._opener.open(req, timeout=self.timeout) as resp:
                     return json.loads(resp.read())
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace")
                 headers = exc.headers
                 exc.close()
+                if 300 <= exc.code < 400:
+                    raise ApiError(exc.code, "the API sent a redirect. Redirects are not followed: the key "
+                                   "stays on the API host", (headers.get("request-id") or "").strip()[:100]) from None
                 error = ApiError(exc.code, _error_message(body), (headers.get("request-id") or "").strip()[:100])
                 wait = _retry_wait(exc.code, headers, backoff)
                 if wait is None or attempt == self.max_retries:

@@ -163,8 +163,10 @@ class ApiTest(unittest.TestCase):
         MockApi.sessions_available = False
         with tempfile.TemporaryDirectory() as tmp:
             manifest = claude_api.fetch(self.client(), tmp, log=lambda m: None)
+            _, stats = claude_api_dump.read(tmp)
         self.assertEqual(manifest["sessions"], 0)
         self.assertTrue(any("local sessions not read" in n for n in manifest["notes"]))
+        self.assertEqual(stats.warnings, [f"fetch-claude: {n}" for n in manifest["notes"]])  # the report shows them
 
     def test_bad_key_stops(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +200,50 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertRegex(err.getvalue(), r"(?m)^error: cannot write " + re.escape(out) + r"\S*: No space left on device$")
         self.assertNotIn("Traceback", err.getvalue())
+
+    def test_redirect_is_not_followed(self):
+        """A 3xx would send the key to another host: it is an error, and the second listener gets no request."""
+        hits = []
+
+        class Other(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hits.append(self.headers.get("x-api-key"))
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"data": [], "next_page": null}')
+
+        class Redirect(Other):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("location", f"http://127.0.0.1:{other.server_port}{self.path}")
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+        other = HTTPServer(("127.0.0.1", 0), Other)
+        first = HTTPServer(("127.0.0.1", 0), Redirect)
+        for server in (other, first):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        client = claude_api.Client("test-key", f"http://127.0.0.1:{first.server_port}", sleep=self.sleeps.append)
+        with self.assertRaisesRegex(claude_api.ApiError, r"^HTTP 302: .*Redirects are not followed"):
+            client.get("/v1/compliance/organizations")
+        self.assertEqual(hits, [])
+        self.assertEqual(self.sleeps, [])  # no retry
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            env = {claude_api.KEY_ENV: "test-key", "AGEN_SCAN_API_BASE": f"http://127.0.0.1:{first.server_port}"}
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["scan", "--fetch-claude", os.path.join(tmp, "dump"), "--model", "off",
+                                 "--out", os.path.join(tmp, "report")])
+        self.assertEqual(code, 2)
+        self.assertIn("error: HTTP 302: the API sent a redirect. Redirects are not followed", err.getvalue())
+        self.assertEqual(hits, [])
 
     def test_dump_reader_rejects_other_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
