@@ -186,7 +186,8 @@ def _fetch_stage(args, run) -> int | None:
 
     The cheap checks of the scan run first, so that a long fetch does not end in a usage error.
     A fetch error stops before the scan (exit 2). DIR stays: it can be scanned again with --claude-api-dump."""
-    problem = _model_usage_error(args, precheck=True) or _input_path_error(args) or _report_folder_error(args.out)
+    problem = (_model_usage_error(args, precheck=True) or _input_path_error(args) or _report_folder_error(args.out)
+               or _dump_in_report_error(args.fetch_claude, args.out))
     if problem:
         _err(problem)
         return 2
@@ -202,6 +203,16 @@ def _fetch_stage(args, run) -> int | None:
     run.fetched = args.fetch_claude
     run.step("reading the export")
     args.claude_api_dump.append(args.fetch_claude)
+    return None
+
+
+def _dump_in_report_error(dump: str, out: str) -> str | None:
+    """The error line when the fetch folder is the report folder or inside it, else None. The dump holds the
+    prompts and secrets in clear text, and the report folder is the one that people share."""
+    real_dump, real_out = (os.path.normcase(os.path.realpath(p)) for p in (dump, out))
+    if real_dump == real_out or real_dump.startswith(real_out.rstrip(os.sep) + os.sep):
+        return (f"error: --fetch-claude {dump} is in the report folder {out}. The fetched chats hold the prompts "
+                "and secrets in clear text: give a folder outside the report folder.")
     return None
 
 

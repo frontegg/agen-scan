@@ -100,7 +100,7 @@ flowchart LR
 | Input | Scan option | Plan | Who acts | Covers |
 |---|---|---|---|---|
 | Organization data export | `--claude-export PATH` | Claude Team, Claude Enterprise | Primary Owner starts the export in the organization settings | Chats, attached file text and project documents of all members |
-| Compliance API, one command | `--fetch-claude DIR` | Claude Enterprise | Primary Owner creates a Compliance Access Key | Chats, plus Claude Code and Cowork session transcripts. The scan fetches them into `DIR`, then scans `DIR` with no network. |
+| Compliance API, one command | `--fetch-claude DIR` | Claude Enterprise | Primary Owner creates a Compliance Access Key | Chats, plus Claude Code and Cowork session transcripts. The scan fetches them into `DIR`, then scans `DIR` with no network. `DIR` must be outside the report folder: it holds the prompts in clear text. |
 | Compliance API, two steps | `fetch-claude`, then `--claude-api-dump DIR` | Claude Enterprise | The same | The same |
 | ChatGPT data export | `--chatgpt-export PATH` | ChatGPT personal accounts, and Edu when the admin allows it | The user asks for the export in the ChatGPT settings | The chats of that one account, every branch of an edited chat |
 | Device collector | `--device-bundles DIR` | Any plan | Admin deploys one script (MDM or by hand) | Claude Code and Codex transcripts on each device, MCP server inventory |

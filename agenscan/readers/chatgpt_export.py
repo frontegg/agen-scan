@@ -7,6 +7,11 @@ workspace cannot export. This reader reads `conversations.json`, or `conversatio
 OpenAI publishes no schema. The field names come from open-source parsers (research: the `sources-research.md`
 panel note, section 1). The reader reads every node of `mapping` that has a message, on every branch: an
 edited prompt also left the machine. It counts every content type and part that it does not read.
+
+Custom instructions also left the machine: ChatGPT sends them with every conversation. The reader reads them
+once per export as a user record (the first conversation that holds them): a `user_editable_context` content
+(`user_profile`, `user_instructions`), or in older exports a system message with `user_context_message_data`
+(`about_user_message`, `about_model_message`). Other system messages are the product's, not the user's.
 """
 from __future__ import annotations
 
@@ -28,7 +33,10 @@ USER_FILE = "user.json"
 ROLES = {"user": USER, "assistant": ASSISTANT, "tool": TOOL_RESULT}
 # Content types known from the parsers that hold no text this reader reads: counted in `skipped`.
 NOT_READ = frozenset({"thoughts", "reasoning_recap", "tether_quote", "tether_browsing_display", "sonic_webpage",
-                      "system_error", "computer_output", "user_editable_context"})
+                      "system_error", "computer_output"})
+CUSTOM_CONTENT = "user_editable_context"
+CUSTOM_FIELDS = ("user_profile", "user_instructions")          # in a user_editable_context content
+OLD_CUSTOM_FIELDS = ("about_user_message", "about_model_message")  # in metadata.user_context_message_data
 # Media parts: known, no text. Voice mode adds the two audio ones beside its `audio_transcription` part.
 KNOWN_PARTS = frozenset({"image_asset_pointer", "audio_asset_pointer", "real_time_user_audio_video_asset_pointer"})
 MAX_KEYS = 20
@@ -129,10 +137,11 @@ def read(path: str) -> tuple[Iterator[Record], ReadStats]:
     owner = _owner(user, has_user, stats)
     records: list[Record] = []
     total = 0
+    seen_custom: set[str] = set()
     for _, conversations in files:
         total += len(conversations)
         for conv in conversations:
-            records.extend(_conversation(conv, owner, stats))
+            records.extend(_conversation(conv, owner, stats, seen_custom))
     stats.records = len(records)
     stats.user_records = sum(1 for r in records if r.role == USER)
     if total and stats.records == 0:
@@ -152,7 +161,7 @@ def _iso(value: Any) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _conversation(conv: Any, owner: str, stats: ReadStats) -> Iterator[Record]:
+def _conversation(conv: Any, owner: str, stats: ReadStats, seen_custom: set[str]) -> Iterator[Record]:
     if not isinstance(conv, dict):
         stats.unrecognized["conversation:not_object"] += 1
         return
@@ -175,14 +184,36 @@ def _conversation(conv: Any, owner: str, stats: ReadStats) -> Iterator[Record]:
         if not isinstance(msg, dict):
             stats.unrecognized["message:not_object"] += 1
             continue
-        record = _message(msg, base, started, stats)
+        record = _message(msg, base, started, stats, seen_custom)
         if record is not None:
             yield record
 
 
-def _message(msg: dict, base: dict, started: str, stats: ReadStats) -> Record | None:
+def _custom_instructions(role_name: Any, content: Any, metadata: dict) -> str | None:
+    """The text of custom instructions, or None when the message holds none."""
+    if isinstance(content, dict) and content.get("content_type") == CUSTOM_CONTENT:
+        source, fields = content, CUSTOM_FIELDS
+    elif role_name == "system" and isinstance(metadata.get("user_context_message_data"), dict):
+        source, fields = metadata["user_context_message_data"], OLD_CUSTOM_FIELDS
+    else:
+        return None
+    return "\n\n".join(source[f] for f in fields if isinstance(source.get(f), str) and source[f].strip())
+
+
+def _message(msg: dict, base: dict, started: str, stats: ReadStats, seen_custom: set[str]) -> Record | None:
     author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
     role_name = author.get("role")
+    metadata = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+    custom = _custom_instructions(role_name, msg.get("content"), metadata)
+    if custom is not None:
+        if not custom:
+            stats.skipped["custom_instructions:empty"] += 1
+            return None
+        if custom in seen_custom:
+            stats.skipped["custom_instructions:repeated"] += 1  # the same text in each conversation: read once
+            return None
+        seen_custom.add(custom)
+        return Record(role=USER, text=custom[:MAX_TEXT], timestamp=_iso(msg.get("create_time")) or started, **base)
     if role_name == "system":
         stats.skipped["role:system"] += 1
         return None
@@ -190,7 +221,6 @@ def _message(msg: dict, base: dict, started: str, stats: ReadStats) -> Record | 
     if role is None:
         stats.unrecognized[f"author.role={_label(role_name)!r}"] += 1
         return None
-    metadata = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
     if isinstance(metadata.get("attachments"), list) and metadata["attachments"]:
         stats.skipped["attachment:not_read"] += len(metadata["attachments"])  # the export holds no file text
     content = msg.get("content")

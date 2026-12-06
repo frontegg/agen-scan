@@ -341,6 +341,30 @@ class EndToEndTest(unittest.TestCase):
                 self.assertIn(f"error: {option[0]} needs --fetch-claude.", err.getvalue())
                 self.assertFalse(os.path.exists(out))
 
+    def test_fetch_folder_must_be_outside_the_report_folder(self):
+        """The dump holds the prompts in clear text: the same folder, a sub-folder, or a link to either is
+        refused before any request (no key is needed to see the error), and nothing is made."""
+        out = self.path("shared-report")
+        link = self.path("link-to-report")
+        cases = [("same", out, out), ("nested", os.path.join(out, "raw"), out)]
+        if hasattr(os, "symlink"):
+            os.makedirs(out)
+            try:
+                os.symlink(out, link, target_is_directory=True)
+                cases.append(("link", os.path.join(link, "raw"), out))
+            except OSError:  # no right to make links (Windows without developer mode)
+                pass
+        for name, dump, report_dir in cases:
+            with self.subTest(case=name):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                        mock.patch.dict(os.environ, {"ANTHROPIC_COMPLIANCE_ACCESS_KEY": "sk-test"}):
+                    code = main(["scan", "--fetch-claude", dump, "--model", "off", "--out", report_dir])
+                self.assertEqual(code, 2, err.getvalue())
+                self.assertIn("is in the report folder", err.getvalue())
+                self.assertFalse(os.path.exists(os.path.join(out, "raw")))
+                self.assertFalse(os.path.exists(os.path.join(out, "index.html")))
+
     def test_fetch_folder_must_be_new_or_empty(self):
         """A reused dump folder would mix old chats into the report: exit 2 before any request."""
         world = synthetic.make_world(seed=14, size=3)

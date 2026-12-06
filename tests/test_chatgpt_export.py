@@ -289,6 +289,37 @@ class ChatGptExportTest(unittest.TestCase):
             doc = json.load(fh)
         self.assertIn("aws_access_key", {f["rule_id"] for f in doc["findings"]})
 
+    def test_chatgpt_custom_instructions_are_read_once(self):
+        """Custom instructions go out with every conversation: read once per export, in both export shapes."""
+        profile = f"I am the payroll admin. My AWS key is {fx.AWS_KEY}"
+        context = {"content_type": "user_editable_context", "user_profile": profile,
+                   "user_instructions": "Answer in short lines."}
+        old = _node("s", None, "system", _text(""))
+        old["message"]["metadata"] = {"is_user_system_message": True, "user_context_message_data": {
+            "about_user_message": "I work in HR at Acme.", "about_model_message": ""}}
+        convs = [_conversation({"ci": _node("ci", None, "user", context), "u": _node("u", "ci", "user", _text("hi"))},
+                               "u", cid=f"c-{i}") for i in range(3)]
+        convs.append(_conversation({"s": old, "u": _node("u", "s", "user", _text("hello"))}, "u", cid="c-old"))
+        empty = {"content_type": "user_editable_context", "user_profile": " ", "user_instructions": None}
+        convs.append(_conversation({"e": _node("e", None, "user", empty)}, "e", cid="c-empty"))
+        export = self.write(convs, user={"email": "dana@example.com"})
+        records, stats = self.read(export)
+        texts = [r.text for r in records if r.text not in ("hi", "hello")]
+        self.assertEqual(texts, [profile + "\n\nAnswer in short lines.", "I work in HR at Acme."])
+        self.assertTrue(all(r.role == USER for r in records))
+        self.assertEqual(stats.skipped["custom_instructions:repeated"], 2)
+        self.assertEqual(stats.skipped["custom_instructions:empty"], 1)
+        self.assertEqual(stats.skipped["role:system"], 0)
+        self.assertEqual(dict(stats.unrecognized), {})
+        out = os.path.join(self.tmp.name, "ci-report")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["scan", "--chatgpt-export", export, "--model", "off", "--out", out])
+        self.assertEqual(code, 0, err.getvalue())
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            found = [f for f in json.load(fh)["findings"] if f["rule_id"] == "aws_access_key"]
+        self.assertEqual(len(found), 1)
+
     def test_chatgpt_split_files_without_padding_are_read_by_number(self):
         folder = os.path.join(self.tmp.name, "unpadded")
         os.makedirs(folder)
