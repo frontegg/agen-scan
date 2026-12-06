@@ -184,12 +184,32 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertNotIn("gh release", publish)
         self.assertRegex(publish, r"(?m)^    if: github\.ref == 'refs/heads/main'$")
 
-    def test_publish_actions_are_pinned_by_sha(self):
-        uses = re.findall(r"(?m)^\s+(?:- )?uses: (\S+)(.*)$", job_blocks()["publish"])
-        self.assertTrue(uses)
-        for ref, comment in uses:
-            self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
-            self.assertRegex(comment, r"^ # v\d+(\.\d+)*$")
+    def test_every_action_is_pinned_by_sha(self):
+        for name, block in job_blocks().items():
+            uses = re.findall(r"(?m)^\s+(?:- )?uses: (\S+)(.*)$", block)
+            self.assertTrue(uses, name)
+            for ref, comment in uses:
+                self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", name)
+                self.assertRegex(comment, r"^ # v\d+\.\d+\.\d+$", name)
+        text = WORKFLOW.read_text()
+        self.assertEqual(len(re.findall(r"uses:", text)),
+                         sum(len(re.findall(r"uses:", b)) for b in job_blocks().values()))
+
+    def test_verify_refuses_a_sha_that_is_not_on_main(self):
+        steps = step_blocks(job_blocks()["verify"])
+        src = [i for i, s in enumerate(steps) if "path: src" in s]
+        self.assertEqual(len(src), 1)
+        self.assertIn("fetch-depth: 0", steps[src[0]])  # brings origin/main; no credentials kept
+        guard = [i for i, s in enumerate(steps) if "merge-base --is-ancestor" in s]
+        self.assertEqual(len(guard), 1)
+        step = steps[guard[0]]
+        self.assertGreater(guard[0], src[0])
+        self.assertLess(guard[0], min(i for i, s in enumerate(steps) if "verify_release.py" in s))
+        self.assertIn("SHA: ${{ inputs.sha }}", step)
+        self.assertIn("working-directory: src", step)
+        self.assertIn('git merge-base --is-ancestor "$SHA" refs/remotes/origin/main', step)
+        self.assertNotIn("${{ inputs.sha }}", step.split("run:")[1])
+        self.assertIn("exit 1", step)
 
     def test_publish_steps(self):
         steps = step_blocks(job_blocks()["publish"])
@@ -212,7 +232,7 @@ class WorkflowTextTests(unittest.TestCase):
 
     def test_verify_checkout_has_no_credentials(self):
         steps = step_blocks(job_blocks()["verify"])
-        checks = [i for i, s in enumerate(steps) if "actions/checkout@v4" in s]
+        checks = [i for i, s in enumerate(steps) if "actions/checkout@" in s]
         self.assertEqual(len(checks), 2)
         main_co, src_co = steps[checks[0]], steps[checks[1]]
         for step in (main_co, src_co):
@@ -297,6 +317,11 @@ class WheelCheckTests(unittest.TestCase):
 
     def check_model(self, fx, whl):
         return self.mod.check_model_wheel(whl, fx.repo, fx.consts)
+
+    def test_core_wheel_needs_the_console_script(self):
+        fx = self.full
+        problems = self.check_core(fx, fx.core_wheel(**{"agenscan-1.0.0.dist-info/entry_points.txt": None}))
+        self.assertTrue(any("entry_points.txt" in p and "missing" in p for p in problems), problems)
 
     def test_good_wheels_pass(self):
         fx = self.full

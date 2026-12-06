@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sys
 import tempfile
 from dataclasses import asdict
 from html import escape
@@ -191,7 +192,7 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
         "findings": [asdict(f) for f in result.findings],
-        "findings_omitted": max(0, len(result.findings) - max_findings),
+        "html_findings_omitted": max(0, len(result.findings) - max_findings),
     }
 
 
@@ -343,7 +344,7 @@ def to_html(doc: dict) -> str:
     trend = f'<div class="months">{trend}</div>' if months else '<p class="mute">No dated findings.</p>'
 
     by_rule_rows: dict = {}
-    shown = len(doc["findings"]) - doc["findings_omitted"]  # the HTML shows the first ones; the JSON holds all
+    shown = len(doc["findings"]) - doc["html_findings_omitted"]  # the HTML shows the first ones; the JSON holds all
     for f in doc["findings"][:shown]:
         by_rule_rows.setdefault(f["rule_id"], []).append(f)
     rules_html = ""
@@ -399,8 +400,8 @@ def to_html(doc: dict) -> str:
                       "They are not counted.")
     limits_html = ('<div class="note"><b>The input has limits. The counts cover only what was read.</b><ul>'
                    + "".join(f"<li>{_e(w)}</li>" for w in limits) + "</ul></div>") if limits else ""
-    omitted = (f'<p class="mute">{_e(doc["findings_omitted"])} more findings are in findings.json.</p>'
-               if doc["findings_omitted"] else "")
+    omitted = (f'<p class="mute">{_e(doc["html_findings_omitted"])} more findings are in findings.json.</p>'
+               if doc["html_findings_omitted"] else "")
     model_note = ("The local model was off. Only the rules ran." if not doc["model"]["enabled"] else
                   f'Local model {_e(doc["model"]["model"])}: {_e(doc["coverage"]["model"])}. '
                   f'Invalid answers rejected: {_e(doc["model"]["invalid"])}. Errors: {_e(doc["model"]["errors"])}.')
@@ -532,11 +533,27 @@ def write_all(files, mode: int = 0o600, before_rename=None) -> list[str]:
 
     `files` is a dict, or any iterable of (full output path, bytes) pairs; pairs stream to temp files one by one.
     `before_rename` runs when every temp file is written; it may raise.
+    Two outputs with one destination raise ValueError: for a dict or a list before any temp file is made,
+    for a stream when the second one arrives (the temp files made so far are removed).
     On any exception (Ctrl-C included) every temp file is removed. An OSError names the file it concerns.
     Atomic per file, not per set: a failure during the rename loop can leave the files already renamed."""
     temps: dict[str, str] = {}
+    seen: set[str] = set()
+
+    def claim(path: str) -> None:
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            raise ValueError(f"duplicate output path {path}: two outputs would write the same file")
+        seen.add(key)
+
+    if isinstance(files, (dict, list, tuple)):  # known in advance: refuse before any temp file exists
+        files = list(files.items()) if isinstance(files, dict) else list(files)
+        for path, _ in files:
+            claim(path)
+        seen.clear()
     try:
-        for path, data in (files.items() if isinstance(files, dict) else files):
+        for path, data in files:
+            claim(path)
             folder = os.path.dirname(path) or "."
             try:
                 fd, tmp = tempfile.mkstemp(dir=folder, prefix=".agen-scan-", suffix=".tmp")
@@ -560,8 +577,9 @@ def write_all(files, mode: int = 0o600, before_rename=None) -> list[str]:
             if tmp:
                 try:
                     os.remove(tmp)
-                except OSError:
-                    pass
+                except OSError as exc:  # the original exception keeps going up
+                    print(f"warning: could not delete {tmp}: {exc.strerror or exc}. It holds report text: "
+                          "delete it by hand.", file=sys.stderr)
     return list(temps)
 
 

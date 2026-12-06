@@ -145,6 +145,9 @@ def _scan(args) -> int:
     except OSError as exc:
         print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
         return 2
+    except ValueError as exc:  # two outputs with one destination: nothing was renamed
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     for path, _ in report_pairs:
         print(f"wrote {path}", file=sys.stderr)
     if args.forensic:

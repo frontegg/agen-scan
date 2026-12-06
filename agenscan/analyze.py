@@ -122,8 +122,16 @@ def _seen(entry: dict, user: str, when: str) -> None:
 
 
 def file_id(source: str, conversation_id: str) -> str:
-    """The file name of a conversation page in the forensic lab."""
-    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{source}-{conversation_id}")[:120]
+    """The file name of a conversation page in the forensic lab.
+
+    A clean id stays as it is. When sanitizing or the length cap changed it, 8 hex characters of the id's
+    SHA-256 are added, so `a/b` and `a_b` (or two long ids with one prefix) get different pages. A clean id that
+    already ends like a suffix (`-` and 8 hex) gets one too, so it cannot take a changed id's name."""
+    original = f"{source}-{conversation_id}"
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", original)[:120]
+    if safe != original or re.search(r"-[0-9a-f]{8}$", safe):
+        safe += "-" + hashlib.sha256(original.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return safe
 
 
 def finding_sort_key(f: Finding) -> tuple:
@@ -263,12 +271,13 @@ def _category_state(category: str, found: dict, result: Result) -> tuple[str, di
     detectors: dict = {}
     reason = None
     if category in RULE_CATEGORIES:
-        detectors["rule"] = "found" if "rule" in found else "none_found"
+        detectors["rule"] = "none_found"
     if category != CREDENTIALS:  # credentials is rules-only by design
-        if "model" in found:
-            detectors["model"] = "found"
-        else:
-            detectors["model"], reason = _model_state(result)
+        detectors["model"], reason = _model_state(result)
+    for detector in found:  # a finding always makes its detector "found", in any category
+        detectors[detector] = "found"
+    if detectors.get("model") == "found":
+        reason = None
     values = set(detectors.values())
     for state in ("found", "sampled", "not_scanned"):
         if state in values:

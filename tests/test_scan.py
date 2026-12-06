@@ -206,7 +206,8 @@ class ReportTest(Base):
         html = report.to_html(doc)
         self.assertIn("None found.", html)
         doc = report.build(analyze(self.records()), {}, [], max_findings=1)
-        self.assertGreater(doc["findings_omitted"], 0)
+        self.assertGreater(doc["html_findings_omitted"], 0)
+        self.assertNotIn("findings_omitted", doc)
         self.assertIn("more findings are in findings.json", report.to_html(doc))
 
 
@@ -293,6 +294,15 @@ class CategoryStateTest(Base):
         self.assertNotIn("HR data", {a["category"] for a in doc["plan"]})
         plan = build_plan({"by_category": {"hr_data": {"findings": 0, "users": 0, "worst": None}}}, False)
         self.assertEqual({a["category"] for a in plan}, {"General"})
+
+    def test_model_credentials_finding_makes_the_row_found(self):
+        result = analyze([])
+        result.findings.append(_finding(detector="model", rule_id="model:credentials", severity="medium",
+                                        mask="", value_hash=""))
+        row = summarize(result)["by_category"]["credentials"]
+        self.assertEqual(row["state"], "found")
+        self.assertEqual(row["detectors"]["model"], "found")
+        self.assertEqual(row["detectors"]["rule"], "none_found")
 
     def test_empty_run_says_none_found_only_for_rules(self):
         by_cat = summarize(analyze([]))["by_category"]
@@ -400,7 +410,7 @@ class WriteTest(Base):
         result.findings = findings
         doc = report.build(result, {}, [])
         self.assertEqual(len(doc["findings"]), 3500)
-        self.assertEqual(doc["findings_omitted"], 500)
+        self.assertEqual(doc["html_findings_omitted"], 500)
         self.assertEqual(len(json.loads(json.dumps(doc))["findings"]), 3500)
         self.assertIn("500 more findings are in findings.json", report.to_html(doc))
 
@@ -485,6 +495,52 @@ class WriteTest(Base):
         self.assertIn(f"error: cannot write {os.path.join(self.out, 'findings.json')}: Permission denied", err)
         self.assertNotIn("--model off", err)
         self.assertEqual(os.listdir(self.out), [])
+
+    def test_duplicate_output_path_is_refused_before_a_temp_file(self):
+        os.makedirs(self.out)
+        path = os.path.join(self.out, "page.html")
+        made = []
+        real = tempfile.mkstemp
+
+        def counting(*a, **k):
+            made.append(1)
+            return real(*a, **k)
+        with mock.patch("agenscan.report.tempfile.mkstemp", side_effect=counting):
+            with self.assertRaisesRegex(ValueError, "duplicate output path"):
+                report.write_all({path: b"one", os.path.join(self.out, ".", "page.html"): b"two"})
+        self.assertEqual(made, [])
+        self.assertEqual(os.listdir(self.out), [])
+        pairs = iter([(path, b"one"), (path, b"two")])  # a stream: the second pair is refused, the first temp goes
+        with self.assertRaisesRegex(ValueError, "duplicate output path"):
+            report.write_all(pairs)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_temp_file_that_cannot_be_deleted_is_named(self):
+        os.makedirs(self.out)
+        path = os.path.join(self.out, "report.html")
+
+        class Tripped(Exception):
+            pass
+
+        def stop():
+            raise Tripped
+        err = io.StringIO()
+        with mock.patch("agenscan.report.os.remove", side_effect=PermissionError(13, "Permission denied")), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(Tripped):
+                report.write_all({path: b"x"}, before_rename=stop)
+        tmp = [n for n in os.listdir(self.out) if n.endswith(".tmp")]
+        self.assertEqual(len(tmp), 1)
+        self.assertIn(f"warning: could not delete {os.path.join(self.out, tmp[0])}: Permission denied. "
+                      "It holds report text: delete it by hand.", err.getvalue())
+
+    def test_duplicate_output_path_exits_2(self):
+        with mock.patch("agenscan.__main__.report.write_all",
+                        side_effect=ValueError("duplicate output path x: two outputs would write the same file")):
+            code, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn("error: duplicate output path x", err)
+        self.assertNotIn("Traceback", err)
 
     @unittest.skipIf(os.name == "nt", "POSIX file modes")
     def test_reports_are_written_0600(self):

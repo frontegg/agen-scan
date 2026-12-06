@@ -134,6 +134,8 @@ def _check_dist_info(files, core: bool):
     for required in DIST_INFO_FILES:
         if f"{d}/{required}" not in files:
             problems.append(f"{d}/{required} is missing")
+    if core and f"{d}/entry_points.txt" not in files:
+        problems.append(f"{d}/entry_points.txt is missing: the core wheel must install the agen-scan command")
     return problems, d
 
 
