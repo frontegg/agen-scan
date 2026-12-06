@@ -126,7 +126,9 @@ def _fetch_usage_error(out: str, since_days, max_chats) -> str | None:
         return f"error: {out} is not a folder. Give a new folder."
     try:
         if os.listdir(out):
-            return f"error: {out} is not empty. Give a new folder, or scan it with --claude-api-dump."
+            if os.path.isfile(os.path.join(out, "manifest.json")):  # an earlier dump: it can be scanned as is
+                return f"error: {out} is not empty. Give a new folder, or scan it with --claude-api-dump."
+            return f"error: {out} is not empty. Give a new folder."
     except OSError as exc:
         return f"error: cannot read {out}: {exc.strerror or exc}"
     return None

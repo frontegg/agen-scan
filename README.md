@@ -195,8 +195,10 @@ A fetch error (for example a wrong key: `error: HTTP 401: <message>
 (request-id <id>)`) stops with exit 2 before the scan: no report. `--since-days N`
 and `--max-chats N` (1 or more) and `--no-sessions` limit the fetch; they need
 `--fetch-claude` (exit 2 without it). It can be combined with the other inputs.
-When a step after the fetch fails, the folder stays: scan it again with
-`--claude-api-dump`. Ctrl-C during the fetch leaves a partial folder and no
+When the fetch cannot read a part (the user list or the local sessions), or it
+stops at `--max-chats`, it prints a `note:` line, and the report shows the gap
+under "The input has limits". When a step after the fetch fails, the folder
+stays: scan it again with `--claude-api-dump`. Ctrl-C during the fetch leaves a partial folder and no
 report: fetch again into a new folder.
 With `--isolate`, it first checks that isolation works (else exit 2, nothing is
 fetched), fetches with the network, and then scans the folder in the isolated
@@ -210,13 +212,15 @@ agen-scan scan --claude-api-dump ./input/claude-api-dump --out ./agen-scan-repor
 ```
 
 `fetch-claude` has the same folder rule. A usage error (no key, a folder that is
-not empty, a limit under 1) gives exit 2; a fetch error gives exit 3.
+not empty, a limit under 1) gives exit 2; a fetch error gives exit 3; a write
+error (`error: cannot write <path>: <reason>`) gives exit 2.
 
 The fetch talks to `api.anthropic.com` only and runs no model. It sends
 `x-api-key` and `anthropic-version` on every call. On 429 it waits `retry-after`
 (at most 120 seconds; without it, the back-off) and asks for the same page again; it retries a 500 only with
 `x-should-retry: true`, and 502, 503, 504 and 529 with a back-off from 1 to 60
-seconds; other errors stop it. The scan does not need the internet.
+seconds; other errors stop it. It does not follow a redirect (3xx): that is an
+error, so the key never goes to another host. The scan does not need the internet.
 The fetch sets the folder to mode 0700 (also an empty folder that was there) and
 writes each file with mode 0600: the folder holds prompt text. It stays after
 the scan, so you can scan it again with no network: delete it when you are done. The fetch
@@ -280,15 +284,16 @@ The image holds Python and this code. Until 1.0.0 it runs the rules only. The
 `scan` service runs with `network_mode: none`.
 
 ```sh
+export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)
 mkdir -p input agen-scan-report        # put the input in ./input
 docker compose build scan              # after each git pull
-AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g) \
-  docker compose run --rm scan --claude-export /input/export.zip
+docker compose run --rm scan --claude-export /input/export.zip
 docker compose run --rm inspect /input/export.zip
 ```
 
-On Linux, set `AGEN_SCAN_UID` and `AGEN_SCAN_GID` to your user, so that the
-container can write the report. `./agen-scan` sets them for you.
+On Linux, the `export` line is necessary: the containers then run as your
+user and can write the report and the fetch folder. Run it once in each shell,
+before `fetch` and `scan`.
 
 Claude Enterprise: the `fetch` service reads the Compliance API (it needs the
 internet). Each run writes to a new folder, `./input/claude-api-<UTC date-time>`,

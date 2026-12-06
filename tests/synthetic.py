@@ -432,6 +432,8 @@ class _Handler(BaseHTTPRequestHandler):
             page["chat_messages"] = page.pop("data")
             return self._send(200, {**api.chat(conv), **page})
         if parts == ["v1", "compliance", "apps", "sessions", "local"]:
+            if api.sessions_status == 403:
+                return self._error(403, "permission_error", "this key cannot read local sessions")
             return self._send(200, {"data": [], "next_page": None})
         return self._error(404, "not_found_error", "no route")
 
@@ -459,8 +461,9 @@ class MockClaudeApi:
     request and counts the requests (`requests`, `paths`). Use it as a context manager; `base_url` is the
     loopback address."""
 
-    def __init__(self, world: World, key: str | None = None, page: int = 7):
+    def __init__(self, world: World, key: str | None = None, page: int = 7, sessions_status: int = 200):
         self.world, self.key, self.page = world, key or world.api_key, page
+        self.sessions_status = sessions_status  # 403: the key has no access to the local sessions
         self.requests = 0
         self.paths: list = []  # the path of each request, in order
         self.lock = threading.Lock()

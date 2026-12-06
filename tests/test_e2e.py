@@ -292,6 +292,24 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("read claude_api", proc.stderr)
         self.assertFalse(os.path.exists(out))
 
+    def test_fetch_gaps_show_in_the_report(self):
+        """A 403 on the local sessions is a gap, not an error: exit 0, and the report's limits box names it."""
+        world = synthetic.make_world(seed=15, size=3)
+        dump, out = self.path("gap-dump"), self.path("gap-report")
+        with synthetic.MockClaudeApi(world, sessions_status=403) as api:
+            proc = _cli("scan", "--fetch-claude", dump, "--max-chats", "2", "--model", "off", "--out", out,
+                        env=_env(**{KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(out, "report.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        box = page[page.index("The input has limits"):]
+        box = box[:box.index("</div>")]
+        self.assertIn("fetch-claude: local sessions not read: HTTP 403: this key cannot read local sessions", box)
+        self.assertIn("fetch-claude: stopped at --max-chats 2", box)
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            warnings = json.load(fh)["read_stats"]["claude_api: gap-dump"]["warnings"]
+        self.assertEqual(len(warnings), 2, warnings)
+
     def test_fetch_options_limit_the_fetch_and_mix_with_other_inputs(self):
         dump, out = self.path("mix-dump"), self.path("mix-report")
         chatgpt = synthetic.write_chatgpt_export(self.world, self.path("mix-chatgpt"))
@@ -340,6 +358,22 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn(message, fetch.stderr)
         self.assertFalse(os.path.exists(self.path("used-report")))
         self.assertEqual(os.listdir(dump), ["manifest.json"])  # nothing deleted
+
+    def test_non_empty_folder_without_a_dump_gets_no_scan_advice(self):
+        """--claude-api-dump is advice only for a folder that holds a dump (manifest.json)."""
+        other = self.path("other-files")
+        os.makedirs(other)
+        with open(os.path.join(other, "notes.txt"), "w") as fh:
+            fh.write("mine")
+        env = _env(**{KEY_ENV: "sk-test"})
+        for argv in (["scan", "--fetch-claude", other, "--model", "off", "--out", self.path("other-report")],
+                     ["fetch-claude", "--out", other]):
+            with self.subTest(command=argv[0]), mock.patch.dict(os.environ, env, clear=True):
+                code, err = _main(*argv)
+                self.assertEqual(code, 2)
+                self.assertIn(f"error: {other} is not empty. Give a new folder.", err.splitlines())
+                self.assertNotIn("--claude-api-dump", err)
+        self.assertEqual(os.listdir(other), ["notes.txt"])
 
     @unittest.skipUnless(os.name == "posix", "POSIX modes")
     def test_empty_fetch_folder_gets_0700(self):
