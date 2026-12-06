@@ -361,9 +361,11 @@ class EndToEndTest(unittest.TestCase):
             os.makedirs(child)
             to_child = self.path("link-to-child")
             os.symlink(child, to_child, target_is_directory=True)
-            cases += [("link", os.path.join(link, "raw"), out), ("link as out", os.path.join(out, "raw"), link),
-                      # the system resolves the link before `..`: link-to-child/.. is the report folder
-                      ("link then ..", os.path.join(to_child, "..", "raw"), out)]
+            cases += [("link", os.path.join(link, "raw"), out), ("link as out", os.path.join(out, "raw"), link)]
+            if os.name != "nt":
+                # POSIX resolves the link before the `..`: link-to-child/.. is the report folder. Windows drops
+                # `link\..` as text first, so there the path names a folder beside the report folder.
+                cases.append(("link then ..", os.path.join(to_child, "..", "raw"), out))
         swapped = os.path.join(os.path.dirname(out), os.path.basename(out).swapcase())
         if os.path.exists(swapped):  # a case-insensitive disk (macOS, Windows)
             cases.append(("other case", os.path.join(swapped, "raw"), out))
