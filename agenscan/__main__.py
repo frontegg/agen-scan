@@ -6,6 +6,8 @@ import itertools
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import traceback
@@ -19,6 +21,8 @@ from .rules import CATEGORIES, CREDENTIALS
 
 REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
 OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
+ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # set by the parent for the re-run: only "do not re-run again", not a security switch
+MAC_PROFILE = "(version 1)(allow default)(deny network*)"
 PROGRESS_EVERY = 2_000  # user messages between two progress lines of the local model
 # The notice counts: categories that only the local model checks, and the rule categories that it also checks.
 MODEL_ONLY = len([c for c in CATEGORIES if c not in RULE_CATEGORIES])
@@ -63,6 +67,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--model-dir", metavar="DIR", default=None,
                    help="load the local model from this folder (turns the model on)")
     s.add_argument("--pseudonymize-users", action="store_true", help="replace user names with stable pseudonyms")
+    s.add_argument("--isolate", action="store_true",
+                   help="run the scan with no network at the OS level (Linux: unshare -rn; macOS: sandbox-exec)")
     s.add_argument("--forensic", action="store_true",
                    help="also write forensic pages (REPORT/forensic) that show each finding in its conversation. "
                         "They hold prompt text and secrets.")
@@ -373,6 +379,42 @@ def _blocked(event: str, module: str, model_started: bool) -> int:
     return 4
 
 
+def _isolation_prefix() -> list | None:
+    """The command that starts a process with no network on this system, or None (design §4.6)."""
+    if sys.platform.startswith("linux") and shutil.which("unshare"):
+        return ["unshare", "-rn"]
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        return ["sandbox-exec", "-p", MAC_PROFILE]
+    return None
+
+
+def _run_isolated(argv: list) -> int:
+    """Run this scan again with no network and return its exit code. Runs before egress.guard(): the guard
+    blocks new processes. The child gets ISOLATED_ENV, so it does not start another one, and it installs
+    its own guard."""
+    prefix = _isolation_prefix()
+    unavailable = "error: --isolate is not available on this system. Use airplane mode."
+    if prefix is None:
+        _err(unavailable)
+        return 2
+    try:  # the tool can exist but fail (for example, user namespaces are off): never scan without isolation
+        probe = subprocess.run([*prefix, sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        probe = None
+    if probe is None or probe.returncode != 0:
+        _err(unavailable)
+        return 2
+    env = {**os.environ, ISOLATED_ENV: "1"}
+    try:
+        return subprocess.run([*prefix, sys.executable, "-m", "agenscan", *argv], env=env, check=False).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError:
+        _err(unavailable)
+        return 2
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     removed = _removed_option(argv)
@@ -380,6 +422,8 @@ def main(argv=None) -> int:
         _err(f"error: {removed} was removed in 1.0. Use --model on or --model off.")
         return 2
     args = _parser().parse_args(argv)
+    if args.command == "scan" and args.isolate and os.environ.get(ISOLATED_ENV) != "1":
+        return _run_isolated(argv)
     if args.command == "scan":
         run = _Run(args)
         try:
