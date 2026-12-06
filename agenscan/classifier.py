@@ -9,7 +9,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import struct
 import sys
 from pathlib import Path
@@ -268,31 +267,31 @@ class Classifier:
         split into chunks of CHUNK_TOKENS; only the first MAX_CHUNKS chunks are kept.
         """
         cut = len(text) > MAX_CHARS
-        unk = self._tokenizer.unk_id
-        ids = [i for i in self._tokenizer.encode(text[:MAX_CHARS]) if i != unk]
+        ids = [token for token, _, _ in self._tokens(text)]
         chunks = [ids[i:i + CHUNK_TOKENS] for i in range(0, len(ids), CHUNK_TOKENS)]
         if len(chunks) > MAX_CHUNKS:
             chunks, cut = chunks[:MAX_CHUNKS], True
         return chunks, cut
 
+    def _tokens(self, text: str) -> list[tuple[int, int, int]]:
+        """(id, start, end) of each token that chunks() keeps: the text cut at MAX_CHARS, [UNK] dropped."""
+        unk = self._tokenizer.unk_id
+        return [t for t in self._tokenizer.encode_spans(text[:MAX_CHARS]) if t[0] != unk]
+
     def chunk_span(self, text: str, index: int) -> tuple[int, int] | None:
         """The character span (start, end) of chunk `index` of `text`, as chunks() makes it; None if no such chunk.
 
-        WordPiece keeps no character offsets, so the span is found word by word: it starts and ends at
-        whitespace, and covers every word that has a token in the chunk."""
-        first, last = index * CHUNK_TOKENS, (index + 1) * CHUNK_TOKENS
+        The same tokens as chunks() (one code path): from the start of the word of its first token to the end
+        of the word of its last token; the last chunk of the text runs to the end of the text that was read
+        (MAX_CHARS), so [UNK] words after its last token are in it too."""
         if index < 0 or index >= MAX_CHUNKS:
             return None
-        unk = self._tokenizer.unk_id
-        body = text[:MAX_CHARS]
-        count, start = 0, None
-        for word in re.finditer(r"\S+", body):
-            count += sum(1 for i in self._tokenizer.encode(word.group()) if i != unk)
-            if start is None and count > first:
-                start = word.start()
-            if start is not None and count >= last:
-                return start, word.end()
-        return (start, len(body)) if start is not None else None
+        tokens = self._tokens(text)
+        end = (index + 1) * CHUNK_TOKENS
+        part = tokens[index * CHUNK_TOKENS:end]
+        if not part:
+            return None
+        return part[0][1], part[-1][2] if end < len(tokens) else min(len(text), MAX_CHARS)
 
     def score(self, chunks: list[list[int]]) -> list[list[float]]:
         """10 scores per chunk in CATEGORIES order, rounded to 4 decimals, as Python floats.

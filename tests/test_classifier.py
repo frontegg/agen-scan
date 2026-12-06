@@ -115,6 +115,27 @@ class WordPieceTest(unittest.TestCase):
         self.assertEqual(wp.encode("hello"), [5])
         self.assertIn("hello", wp._cache)
 
+    def test_encode_spans_point_at_the_input(self):
+        wp = WordPiece(fx.tokenizer_bytes())
+        text = "Bo\u0301ard,\fhello [SEP]Codes\u2028salary\uf900x"
+        spans = wp.encode_spans(text)
+        self.assertEqual([t for t, _, _ in spans], wp.encode(text))
+        self.assertEqual([(t, text[a:b]) for t, a, b in spans],
+                         [(8, "Bo\u0301ard"), (1, ","), (5, "hello"),
+                          (3, "[SEP]"), (6, "Codes"), (12, "Codes"), (9, "salary"), (1, "\uf900"), (1, "x")])
+        # The normalized text is the one of the whole-text rule: lower each character, NFD of the whole text
+        # (marks of several characters in canonical order), then drop Mn. Each kept character has an origin.
+        import unicodedata
+        for text in ("a\u0301\u0327\u0328b", "\u00e1\u0327\u1e09\u0323", "\u05d1\u05bc\u05b7\u0591x",
+                     "\u0e40\u0e01\u0e48\u0e47", "\u1100\u1161\u11a8\uac00", "\u0f71\u0f72\u0f74\u0f80",
+                     "\u0915\u093c\u094d\u0937", "\U0001d15e\U0001d165\U0001d16d", "\u0130\u03a3\u00df"):
+            low = "".join(c.lower() for c in text)
+            want = "".join(c for c in unicodedata.normalize("NFD", low) if unicodedata.category(c) != "Mn")
+            norm, origins = WordPiece._normalize(text)
+            self.assertEqual(norm, want, ascii(text))
+            self.assertEqual(len(origins), len(norm))
+            self.assertEqual(origins, sorted(origins), ascii(text))
+
     def test_refuses_other_tokenizer_kinds(self):
         doc = json.loads(fx.tokenizer_bytes())
         doc["model"]["type"] = "BPE"

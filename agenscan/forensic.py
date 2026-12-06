@@ -228,7 +228,7 @@ _CHUNK_MARK = _ChunkMark()
 def _top_chunks(items: list, recs: list, classifier) -> str:
     """Per model label: the score line and the user message that holds the top-scoring chunk.
 
-    WordPiece keeps no character offsets: the chunk is found word by word (`Classifier.chunk_span`) and marked.
+    `Classifier.chunk_span` gives the span of the chunk from the same tokens as chunks(); it is marked.
     A long message shows the chunk with the usual text around it; without a span, the start of the message."""
     from .report import model_text
     out = ""

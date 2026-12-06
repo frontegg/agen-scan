@@ -155,6 +155,18 @@ class ModelBlockTest(unittest.TestCase):
         self.assertEqual(clf.chunk_span(text, 2), (text.index("salary"), len(text)))
         self.assertIsNone(clf.chunk_span(text, 3))
 
+    def test_chunk_span_uses_the_tokens_of_chunks(self):
+        # \f is a control character: the normalizer removes it, so "hello\fhello" is one word for chunks().
+        clf = mfx.stub_classifier()
+        text = ("hello\fhello " * 512) + ("hello " * 1024) + "salary"
+        chunks, _ = clf.chunks(text)
+        top = next(i for i, ids in enumerate(chunks) if clf._tokenizer.vocab["salary"] in ids)
+        start, end = clf.chunk_span(text, top)
+        self.assertIn("salary", text[start:end])
+        for index in range(len(chunks)):    # the span of each chunk gives back the ids of that chunk
+            start, end = clf.chunk_span(text, index)
+            self.assertEqual(clf.chunks(text[start:end])[0], [chunks[index]], index)
+
     def test_memory_error_is_not_caught(self):
         class Boom(mfx.StubClassifier):
             def chunks(self, text):
