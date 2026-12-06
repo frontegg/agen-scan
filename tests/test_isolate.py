@@ -7,6 +7,10 @@ from unittest import mock
 
 from agenscan import __main__ as cli
 
+HEADER = ("Inter-|   Receive                            |  Transmit\n"
+          " face |bytes    packets errs drop fifo frame compressed multicast|bytes packets\n")
+LO = "    lo:       0       0    0    0    0     0          0         0        0       0\n"
+ETH = "  eth0:     100       1    0    0    0     0          0         0      100       1\n"
 ARGV = ["scan", "--claude-export", "x", "--isolate", "--out", "o"]
 OK = mock.Mock(returncode=0)
 
@@ -56,7 +60,7 @@ class IsolateTest(unittest.TestCase):
     def test_child_does_not_run_again(self):
         run = mock.Mock()
         with mock.patch.object(cli, "_scan", return_value=7) as scan, \
-                mock.patch("os.listdir", return_value=["lo"]):
+                mock.patch("builtins.open", mock.mock_open(read_data=HEADER + LO)):
             code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: str(os.getppid())})
         run.assert_not_called()
         scan.assert_called_once()  # it runs the scan itself, under its own guard
@@ -71,10 +75,13 @@ class IsolateTest(unittest.TestCase):
 
     def test_child_with_network_interfaces_exits_2(self):
         run = mock.Mock()
-        with mock.patch.object(cli, "_scan") as scan, mock.patch("os.listdir", return_value=["lo", "eth0"]):
-            code, err = run_main("linux", {}, run, env={cli.ISOLATED_ENV: str(os.getppid())})
-        self.assertEqual((code, err), (2, cli.UNAVAILABLE + "\n"))
-        scan.assert_not_called()
+        bad = (mock.mock_open(read_data=HEADER + LO + ETH), mock.Mock(side_effect=OSError("no file")),
+               mock.mock_open(read_data=HEADER))  # extra interface, unreadable, no interface
+        for opener in bad:
+            with mock.patch.object(cli, "_scan") as scan, mock.patch("builtins.open", opener):
+                code, err = run_main("linux", {}, run, env={cli.ISOLATED_ENV: str(os.getppid())})
+            self.assertEqual((code, err), (2, cli.UNAVAILABLE + "\n"))
+            scan.assert_not_called()
         run.assert_not_called()
 
     def test_child_killed_by_signal(self):
