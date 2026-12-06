@@ -26,6 +26,24 @@ def child(*codes):
     return mock.Mock(return_value=mock.Mock(wait=mock.Mock(side_effect=list(codes))))
 
 
+def require_isolation(case, prefix=None, run=None) -> list:
+    """The isolation prefix after a probe run. A missing tool or a failing probe fails `case` when
+    AGEN_SCAN_ISOLATE_SMOKE=1 (CI must prove isolation), and skips it otherwise."""
+    tool = (prefix or cli._isolation_prefix)()
+    reason = None
+    if tool is None:
+        reason = f"no isolation tool on {sys.platform}"
+    else:
+        probe = (run or subprocess.run)([*tool, sys.executable, "-c", "pass"], capture_output=True, text=True)
+        if probe.returncode != 0:  # for example, user namespaces are off on this runner
+            reason = f"{tool[0]} does not work here: {probe.stderr.strip()[:200]}"
+    if reason:
+        if os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1":
+            case.fail(reason)
+        case.skipTest(reason)
+    return tool
+
+
 def run_main(platform, which, run, env=None, popen=None):
     err = io.StringIO()
     clean = {k: v for k, v in os.environ.items() if k not in (cli.ISOLATED_ENV, "PYTHONPATH")}
@@ -267,6 +285,34 @@ class IsolationProofTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(out, "report.html")))
 
 
+class SmokeRuleTest(unittest.TestCase):
+    """require_isolation: with AGEN_SCAN_ISOLATE_SMOKE=1 a missing tool or a failing probe fails; else it skips."""
+
+    def outcome(self, smoke, prefix, probe_code):
+        class Case(unittest.TestCase):
+            def test_it(self):
+                require_isolation(self, prefix=lambda: prefix,
+                                  run=lambda *a, **k: mock.Mock(returncode=probe_code, stderr="no userns"))
+        result = unittest.TestResult()
+        env = {"AGEN_SCAN_ISOLATE_SMOKE": "1"} if smoke else {}
+        with mock.patch.dict(os.environ, env, clear=False):
+            if not smoke:
+                os.environ.pop("AGEN_SCAN_ISOLATE_SMOKE", None)
+            Case("test_it").run(result)
+        if result.failures:
+            return "fail", result.failures[0][1]
+        return ("skip", result.skipped[0][1]) if result.skipped else ("pass", "")
+
+    def test_smoke_fails_without_a_working_tool(self):
+        for prefix, probe in ((None, 0), (["unshare", "-rn"], 1)):
+            with self.subTest(prefix=prefix):
+                kind, reason = self.outcome(True, prefix, probe)
+                self.assertEqual(kind, "fail")
+                self.assertIn("no isolation tool" if prefix is None else "unshare does not work here", reason)
+                self.assertEqual(self.outcome(False, prefix, probe)[0], "skip")
+        self.assertEqual(self.outcome(True, ["unshare", "-rn"], 0)[0], "pass")
+
+
 @unittest.skipUnless(os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1", "set AGEN_SCAN_ISOLATE_SMOKE=1 to run")
 class RealIsolationTest(unittest.TestCase):
     """The real tool, no mocks. CI sets the variable on Linux and macOS."""
@@ -277,12 +323,7 @@ class RealIsolationTest(unittest.TestCase):
         import tempfile
         from tests import fixtures as fx
         self.subprocess = subprocess
-        self.prefix = cli._isolation_prefix()
-        if self.prefix is None:
-            self.skipTest(f"no isolation tool on {sys.platform}")
-        probe = subprocess.run([*self.prefix, sys.executable, "-c", "pass"], capture_output=True, text=True)
-        if probe.returncode != 0:  # for example, user namespaces are off on this runner
-            self.skipTest(f"{self.prefix[0]} does not work here: {probe.stderr.strip()[:200]}")
+        self.prefix = require_isolation(self)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = self._tmp.name

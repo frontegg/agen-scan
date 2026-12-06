@@ -521,8 +521,10 @@ def to_html(doc: dict) -> str:
                       _e(g["n_pos"] if g["n_pos"] is not None else "—"),
                       _e(g["n_flagged"] if g["n_flagged"] is not None else "—"), _e(g["gate"])]
                      for k, g in doc["model"]["labels"].items()]
+        gate_set = ("a hand-labelled set" if doc["model"]["gate_set"] == "hand-labelled"
+                    else "a synthetic set (not checked by people)")
         gate_html = ('<h2 style="margin-top:36px">Local model quality check</h2>'
-                     '<p class="sub">Each label was checked on a hand-labelled set. Precision and recall show the '
+                     f'<p class="sub">Each label was checked on {gate_set}. Precision and recall show the '
                      "95% interval where the set is large enough. A label that does not pass is not covered.</p>"
                      + _table(["Category", "Precision", "Recall", "Positives (n_pos)", "Flagged (n_flagged)", "Gate"],
                               gate_rows))

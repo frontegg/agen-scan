@@ -1099,6 +1099,19 @@ class CliTest(Base):
         self.assertNotIn("<b>set</b>", html)
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", html)
 
+    def test_quality_check_names_the_gate_set(self):
+        for gate_set, words, other in (("hand-labelled", "checked on a hand-labelled set.", "synthetic set"),
+                                       ("synthetic", "checked on a synthetic set (not checked by people).",
+                                        "hand-labelled set")):
+            with self.subTest(gate_set=gate_set), self.stub(mfx.stub_classifier(gate_set=gate_set)):
+                if os.path.exists(self.out):
+                    shutil.rmtree(self.out)
+                code, _, err = self.scan()
+                self.assertEqual(code, 0, err)
+                html = self.text("report.html")
+                self.assertIn(f"Each label was {words}", html)
+                self.assertNotIn(other, html)
+
     def test_report_states_after_swap(self):
         with self.stub():
             code, _, err = self.scan()
