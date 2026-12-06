@@ -207,8 +207,11 @@ def _fetch_stage(args, run) -> int | None:
 
 
 def _existing_part(path: str) -> tuple[str, list[str]]:
-    """The nearest folder of `path` that exists, and the names below it that do not exist yet."""
-    path, tail = os.path.abspath(path), []
+    """The nearest folder of `path` that exists, and the names below it that do not exist yet.
+
+    `realpath` first: it resolves each link before the `..` after it, as the system does (`abspath` would
+    drop `link/..` as text and so name another folder)."""
+    path, tail = os.path.realpath(path), []
     while not os.path.exists(path):
         parent, name = os.path.split(path)
         if parent == path:
@@ -227,8 +230,7 @@ def _dump_in_report_error(dump: str, out: str) -> str | None:
     without case: on a case-sensitive disk this refuses a little more, never less."""
     out_base, out_tail = _existing_part(out)
     out_tail = [name.casefold() for name in out_tail]
-    base, rest = _existing_part(dump)
-    here = os.path.realpath(base)
+    here, rest = _existing_part(dump)
     while True:
         try:
             same = os.path.samefile(here, out_base)

@@ -357,7 +357,13 @@ class EndToEndTest(unittest.TestCase):
             if getattr(exc, "winerror", None) != 1314:  # only "no right to make links" (Windows) may skip
                 raise
         else:
-            cases += [("link", os.path.join(link, "raw"), out), ("link as out", os.path.join(out, "raw"), link)]
+            child = os.path.join(out, "child")
+            os.makedirs(child)
+            to_child = self.path("link-to-child")
+            os.symlink(child, to_child, target_is_directory=True)
+            cases += [("link", os.path.join(link, "raw"), out), ("link as out", os.path.join(out, "raw"), link),
+                      # the system resolves the link before `..`: link-to-child/.. is the report folder
+                      ("link then ..", os.path.join(to_child, "..", "raw"), out)]
         swapped = os.path.join(os.path.dirname(out), os.path.basename(out).swapcase())
         if os.path.exists(swapped):  # a case-insensitive disk (macOS, Windows)
             cases.append(("other case", os.path.join(swapped, "raw"), out))
@@ -370,7 +376,7 @@ class EndToEndTest(unittest.TestCase):
                 self.assertEqual(code, 2, err.getvalue())
                 self.assertIn("is in the report folder", err.getvalue())
                 self.assertFalse(os.path.exists(new_out))
-                self.assertEqual(os.listdir(out), [])
+                self.assertFalse(os.path.exists(os.path.join(out, "raw")))
 
     def test_fetch_folder_beside_the_report_folder_is_allowed(self):
         """A folder with the same name start, a sibling, or the parent of the report folder is not inside it."""
