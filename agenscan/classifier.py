@@ -22,8 +22,11 @@ MAX_CHARS = 32_768
 CHUNK_TOKENS = 512
 MAX_CHUNKS = 8
 
-# (version, sha256 of MANIFEST.json) of the one agenscan-model this core release uses,
-# or None in a release without the model. Only the release PR sets it.
+# (version, sha256 of MANIFEST.json) of the one agenscan-model this core release uses, or None.
+# The release check (verify_release.py) treats a pin with a final version ("1.0.0") as a model release.
+# None, or a pre-release pin such as the rc1 candidate below (kept on main for the Dec 8-10 evaluation
+# tools), is checked as a core-only release: no model extra, no model stage, no agenscan-model download.
+# The release PR sets the final pin.
 PINNED_MANIFEST = ("1.0.0rc1", "f27de70fb643a629d96e733c3049203efb1adb2871836333fb86bae5a620d165")
 
 # Labels that never fire, whatever the model says (design §4.4). It can only turn labels off.

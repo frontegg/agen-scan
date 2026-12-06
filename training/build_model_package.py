@@ -225,6 +225,9 @@ def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_ag
                                  f"weights_sha256 of these weights ({weights})")
             if doc.get("gate_set") != gate_set:
                 raise ValueError(f"{label}: gate_set {doc.get('gate_set')!r} != {gate_set!r}")
+        if g_doc.get("thresholds_sha256") != _sha256(t_bytes):
+            raise ValueError(f"gate.json thresholds_sha256 {g_doc.get('thresholds_sha256')} is not the SHA-256 of "
+                             f"this thresholds.json ({_sha256(t_bytes)}): run `evaluate gate` again with it")
         if g_doc.get("seeds") != seeds:
             raise ValueError(f"gate.json seeds {g_doc.get('seeds')} != seeds {seeds}")
         chunk_final = t_doc["chunk"]

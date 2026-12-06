@@ -375,10 +375,12 @@ class InputsDirTests(Base):
         g = {"categories": gate, "weights_sha256": weights, "gate_set": "synthetic", "chunk": dict(chunk),
              "seeds": SEEDS, "stale_rows": 3}
         t.update(over.get("t", {}))
+        t_text = json.dumps(t, indent=1)
+        g["thresholds_sha256"] = hashlib.sha256(t_text.encode()).hexdigest()  # as `evaluate gate` records it
         g.update(over.get("g", {}))
         inputs = self.tmp / "inputs"
         inputs.mkdir(exist_ok=True)
-        (inputs / "thresholds.json").write_text(json.dumps(t, indent=1))
+        (inputs / "thresholds.json").write_text(t_text)
         (inputs / "gate.json").write_text(json.dumps(g, indent=1))
         (inputs / "golden.json").write_text("{}")
         self.out = self.tmp / "out2"
@@ -401,6 +403,17 @@ class InputsDirTests(Base):
         with self.assertRaises(ValueError) as ctx:
             self.build_from(inputs)
         self.assertIn("weights_sha256", str(ctx.exception))
+
+    def test_build_refuses_a_gate_made_with_other_thresholds(self):
+        for value in ("0" * 64, None):
+            with self.subTest(value=value):
+                inputs = self.make_inputs(g={"thresholds_sha256": value})
+                with self.assertRaisesRegex(ValueError, "thresholds_sha256"):
+                    self.build_from(inputs)
+        inputs = self.make_inputs()
+        (inputs / "thresholds.json").write_text((inputs / "thresholds.json").read_text() + "\n")  # changed after gate
+        with self.assertRaisesRegex(ValueError, "thresholds_sha256"):
+            self.build_from(inputs)
 
     def test_build_refuses_seeds_mismatch(self):
         inputs = self.make_inputs()

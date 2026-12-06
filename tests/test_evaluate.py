@@ -4,6 +4,7 @@ Fixture scores for hr_data (see tests/model_fixture.py): "salary" 0.9991, "salar
 "salary client client client" 0.2306, "hello" 0.0067. No real data is used.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -508,6 +509,8 @@ class GoldenRunTest(_ModelCase):
         want = {"commit": FAKE_HEAD, "golden": "golden.json"}
         self.assertEqual(w.threshold_doc()["scored_with"], want)
         self.assertEqual(w.gate_doc()["scored_with"], want)
+        self.assertEqual(w.gate_doc()["thresholds_sha256"],
+                         hashlib.sha256(Path(w.thresholds).read_bytes()).hexdigest())
 
     def test_later_tune_refuses_changed_golden(self):
         w = ready_world(self.w)

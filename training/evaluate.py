@@ -361,6 +361,9 @@ def cmd_gate(args) -> None:
     clf = _load(args)
     info = _model_info(clf)
     doc = _read_thresholds(args.thresholds, info, args.model_dir)
+    t_bytes = Path(args.thresholds).read_bytes()
+    if json.loads(t_bytes) != doc:
+        raise Refused(f"{args.thresholds} changed while it was read; run gate again")
     _check_golden(clf, args.thresholds)
     convs = _conversations(args)
     fresh, stale = _labelled(args.labels, convs, "test")
@@ -398,7 +401,9 @@ def cmd_gate(args) -> None:
     if stale:
         print(f"stale label rows dropped: {stale}")
     out = {"categories": categories, "weights_sha256": doc["weights_sha256"], "gate_set": doc["gate_set"],
-           "chunk": doc["chunk"], "seeds": info["seeds"], "stale_rows": stale, "scored_with": doc.get("scored_with")}
+           "chunk": doc["chunk"], "seeds": info["seeds"], "stale_rows": stale, "scored_with": doc.get("scored_with"),
+           # the build checks that it packages these exact thresholds
+           "thresholds_sha256": hashlib.sha256(t_bytes).hexdigest()}
     out_dir.mkdir(parents=True, exist_ok=True)
     _write(target, _json_bytes(out))
     print(f"wrote {target}")
