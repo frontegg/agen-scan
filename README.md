@@ -293,7 +293,8 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 | Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` |
 | The report cannot be written | 2 | `error: cannot write <path>: <reason>` |
 | Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |
-| A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model loaded, also `Use --model off to scan with the rules only.` No report. |
+| The egress guard cannot start (another audit hook in this Python refused it) | 2 | `error: the egress guard cannot start: …` The scan does not read the input. No report. |
+| A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model started to load, also `Use --model off to scan with the rules only.` No report. |
 | Ctrl-C | 130 | No report. |
 
 Every exit-2 message about the local model names `--model off`. Exit 4 wins
@@ -379,18 +380,20 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   (`sendto`, `sendmsg`), bind, DNS and address lookups (`getaddrinfo`,
   `gethostbyname`, `gethostbyaddr`, `getnameinfo`), and new processes
   (`subprocess`, `os.system`, `os.exec*`, `os.posix_spawn*`, `os.spawn*`,
-  `os.fork`, `os.forkpty`, `os.startfile`). The guard starts before the local
-  model imports numpy. A blocked call stops the scan with exit 4 and no report,
-  also when code catches the error: the scan checks a flag before it writes the
-  report. The fetch commands (`fetch-export`, `fetch-claude`) use the network
-  and run without the guard.
+  `os.fork`, `os.forkpty`, `os.startfile`, and `multiprocessing`: Windows
+  `CreateProcess` and the POSIX `_posixsubprocess.fork_exec`). The guard starts
+  before the local model imports numpy. A blocked call stops the scan with
+  exit 4 and no report, also when code catches the error: the scan checks a
+  flag before it writes the report. If another audit hook in this Python
+  refuses the guard, the scan does not start (exit 2). The fetch commands
+  (`fetch-export`, `fetch-claude`) use the network and run without the guard.
 - **What the guard is not.** It stops accidental network and process calls from
   Python code: agenscan, its readers and the Python code of numpy. It is not a
   barrier against malicious code in the same process. `ctypes` calls, native
   code (C code in numpy) and code that runs when Python starts (`.pth` files,
   `sitecustomize`) are outside it. It does not block traffic on a socket that
-  was open before the scan, or a new process started through `multiprocessing`
-  with the "spawn" method.
+  was open before the scan, or `open()` on a network path (a Windows UNC path,
+  an SMB or NFS mount): the operating system sends that file traffic.
 - The `model` extra adds numpy and `agenscan-model` only. numpy is a range
   (`numpy>=1.26,<3`) with no hash pin: a numpy release inside the range that we
   did not test is not checked.

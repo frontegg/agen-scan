@@ -165,9 +165,11 @@ def _choose_model(args, run: _Run):
         return None, "no_model_in_release"
     hint = _install_hint()
     run.step("loading the local model", model_step=True)
+    egress.model_started = True  # a block in load() (numpy, agenscan_model) also names --model off
     try:
         clf = classifier.load(args.model_dir)
     except classifier.ModelNotInstalled:
+        egress.model_started = False  # rules only from here: --model off would not help
         if args.model == "on":
             _err(f"error: the local model is not installed. {_install_it(hint)}. Or use --model off.")
             return 2
@@ -182,7 +184,6 @@ def _choose_model(args, run: _Run):
                  "check --model-dir, or use --model off.")
         return 2
     run.loaded = True
-    egress.loaded = True  # a block from now on names --model off
     threads = os.environ.get(classifier.THREAD_VARS[0], "unset")
     trusted = "trusted" if clf.threads_trusted else "not trusted"
     blas = classifier.platform_info()["blas"] or "unknown"
@@ -365,9 +366,9 @@ def _bug(exc: Exception, run: _Run) -> None:
         _err(f"  {short}:{tb.tb_lineno}")
 
 
-def _blocked(event: str, module: str, after_load: bool) -> int:
+def _blocked(event: str, module: str, model_started: bool) -> int:
     """The exit-4 line (design §4.6). Event and module only: the call's arguments can hold host names."""
-    off = " Use --model off to scan with the rules only." if after_load else ""
+    off = " Use --model off to scan with the rules only." if model_started else ""
     _err(f"error: {event} from {module} was blocked during the scan. This is a bug: report it with this line.{off}")
     return 4
 
@@ -384,7 +385,11 @@ def main(argv=None) -> int:
         try:
             code = _scan(args, run)
         except egress.Blocked as exc:
-            return _blocked(*(egress.tripped or (exc.event, exc.module, run.loaded)))
+            return _blocked(*(egress.tripped or (exc.event, exc.module, egress.model_started)))
+        except egress.GuardError as exc:
+            _err(f"error: the egress guard cannot start: {exc}. The scan did not read the input. Remove that "
+                 "audit hook (sitecustomize or a .pth file), or use another Python.")
+            return 2
         except KeyboardInterrupt:
             print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
             code = 130
@@ -395,6 +400,10 @@ def main(argv=None) -> int:
         except Exception as exc:
             _bug(exc, run)
             code = 1
+        except BaseException:  # SystemExit and the like: a trip that code swallowed before it still wins
+            if run.guarded and egress.tripped is not None:
+                return _blocked(*egress.tripped)
+            raise
         if run.guarded and egress.tripped is not None:  # code caught the Blocked: the trip still wins
             return _blocked(*egress.tripped)
         return code
