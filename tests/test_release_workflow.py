@@ -182,6 +182,14 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertNotIn("pypi-publish", verify)
         self.assertNotIn("twine", verify)
         self.assertNotIn("gh release", publish)
+        self.assertRegex(publish, r"(?m)^    if: github\.ref == 'refs/heads/main'$")
+
+    def test_publish_actions_are_pinned_by_sha(self):
+        uses = re.findall(r"(?m)^\s+(?:- )?uses: (\S+)(.*)$", job_blocks()["publish"])
+        self.assertTrue(uses)
+        for ref, comment in uses:
+            self.assertRegex(ref, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+            self.assertRegex(comment, r"^ # v\d+(\.\d+)*$")
 
     def test_publish_steps(self):
         steps = step_blocks(job_blocks()["publish"])
@@ -193,7 +201,7 @@ class WorkflowTextTests(unittest.TestCase):
         by_index = {}
         for i in uploads:
             step = steps[i]
-            self.assertIn("pypa/gh-action-pypi-publish@release/v1", step)
+            self.assertRegex(step, r"pypa/gh-action-pypi-publish@[0-9a-f]{40} # v1\.")
             self.assertIn("packages-dir: release/dist", step)
             by_index["testpypi" if "test.pypi.org" in step else "pypi"] = step
         self.assertEqual(sorted(by_index), ["pypi", "testpypi"])
