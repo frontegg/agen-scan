@@ -293,6 +293,7 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 | More than 1% of the user messages could not be scored | 0 | A warning with the count and the first error class. |
 | Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` |
 | The report cannot be written | 2 | `error: cannot write <path>: <reason>` |
+| `fetch-claude` cannot write the dump | 2 | `error: cannot write <path>: <reason>` |
 | Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |
 | The egress guard cannot start (another audit hook in this Python refused it) | 2 | `error: the egress guard cannot start: …` The scan does not read the input. No report. |
 | A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model started to load, also `Use --model off to scan with the rules only.` No report. |
@@ -337,6 +338,9 @@ check a finding:
 **These pages hold prompt text and clear secrets.** `report.html` does not.
 Share the report; keep the `forensic` folder on the machine. The pages have no
 script and all text is escaped. Folder mode is `0700`, file mode `0600`.
+A scan without `--forensic` does not delete an old `forensic` folder in
+`REPORT`. It prints `warning: REPORT/forensic is from an earlier run and holds
+prompt text. Delete it before you share this folder.`
 
 From a clone without an install: `python3 -m agenscan scan ...` (Python 3.11 or later).
 
@@ -394,8 +398,11 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   `sandbox-exec` with `(deny network*)`. The new process has its own egress
   guard. This also covers native code that the guard does not see. It never
   runs without isolation: if the tool is missing or fails, the scan stops
-  with exit 2. The new process runs the same Python and the same command
-  line; the parent sets `AGEN_SCAN_ISOLATED` to its own pid, and the new process
+  with exit 2. The new process runs the same Python with `-P` and the same
+  command line. It imports agenscan from the same folder as the parent: that
+  folder comes first on `PYTHONPATH`, and `-P` keeps the current folder off
+  the import path. On Ctrl-C the parent waits for the new process to remove
+  its temp files. The parent sets `AGEN_SCAN_ISOLATED` to its own pid, and the new process
   accepts it only when it equals its parent pid. A value set by hand (for
   example `1`) is not trusted and is ignored. On Linux the new process also
   checks that `/proc/self/net/dev` lists only `lo`, else it exits 2.
