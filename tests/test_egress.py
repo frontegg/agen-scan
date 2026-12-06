@@ -6,6 +6,7 @@ blocked calls stop before the system call. Runs with and without numpy; the mode
 import contextlib
 import io
 import json
+import multiprocessing
 import os
 import socket
 import subprocess
@@ -27,13 +28,13 @@ from tests import model_fixture as mfx
 from tests.needs import HAVE_NUMPY, requires_numpy
 
 ROOT = Path(__file__).resolve().parent.parent
-SPEC_EVENTS = (  # design §4.6, in its order
+EVENTS = (  # design §4.6, in its order, then _winapi.CreateProcess (multiprocessing on Windows)
     "socket.connect", "socket.sendto", "socket.sendmsg", "socket.bind", "socket.getaddrinfo",
     "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo", "subprocess.Popen", "os.system",
-    "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "os.startfile",
+    "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "os.startfile", "_winapi.CreateProcess",
 )
 FORBIDDEN = ("socket", "ssl", "http.client", "urllib.request", "urllib3", "requests", "httpx", "huggingface_hub",
-             "email.utils", "importlib.metadata")
+             "email.utils", "importlib.metadata", "multiprocessing", "concurrent.futures.process")
 EXIT_4 = "was blocked during the scan. This is a bug: report it with this line."
 MODEL_OFF = "Use --model off to scan with the rules only."
 RUN_MODEL = HAVE_NUMPY or os.environ.get("AGENSCAN_REQUIRE_MODEL") == "1"
@@ -42,6 +43,18 @@ RUN_MODEL = HAVE_NUMPY or os.environ.get("AGENSCAN_REQUIRE_MODEL") == "1"
 def lookup():
     """A blocked call in this test module: a DNS lookup of localhost."""
     socket.getaddrinfo("localhost", 80)
+
+
+def child_connect(addr):
+    """The target of a spawned child. It runs only if the guard failed to stop the spawn."""
+    with socket.socket() as sock:
+        sock.connect(tuple(addr))
+        sock.sendall(b"child")
+
+
+def start_spawn_child(addr):
+    """multiprocessing "spawn": on POSIX it starts the child with _posixsubprocess.fork_exec (no audit event)."""
+    multiprocessing.get_context("spawn").Process(target=child_connect, args=(addr,)).start()
 
 
 class EgressTest(unittest.TestCase):
@@ -206,19 +219,91 @@ class EgressTest(unittest.TestCase):
             with egress.guard():
                 sys.audit("os.system", b"x")
         self.assertFalse(egress.active())
-        for event in SPEC_EVENTS:  # the hook is still there, and it does nothing
+        for event in EVENTS:  # the hook is still there, and it does nothing
             sys.audit(event, None)
         srv = self.listener()
         socket.create_connection(srv.getsockname(), timeout=5).close()  # loopback only
+        if os.name != "nt":
+            import _posixsubprocess
+            real = _posixsubprocess.fork_exec
+            with egress.guard():
+                with egress.guard():  # nested: only the outermost exit puts fork_exec back
+                    pass
+                self.assertIs(_posixsubprocess.fork_exec, egress._fork_exec_stub)
+            self.assertIs(_posixsubprocess.fork_exec, real)
+        subprocess.run([sys.executable, "-c", "pass"], check=True, timeout=60)  # processes work again
 
     def test_every_blocked_event_raises(self):
-        self.assertEqual(egress.BLOCKED_EVENTS, SPEC_EVENTS)
+        self.assertEqual(egress.BLOCKED_EVENTS, EVENTS)
         self.assertFalse(issubclass(egress.Blocked, Exception))
-        for event in SPEC_EVENTS:
+        for event in EVENTS:
             with self.subTest(event), egress.guard(), self.assertRaises(egress.Blocked) as cm:
                 sys.audit(event, "x")  # the event only: no real call is made
             self.assertEqual((cm.exception.event, cm.exception.module), (event, __name__))
             self.assertEqual(egress.tripped, (event, __name__, False))
+
+    def test_first_trip_is_kept(self):
+        with egress.guard():
+            for event in ("os.system", "socket.connect"):
+                try:
+                    sys.audit(event, None)
+                except egress.Blocked as exc:
+                    last = exc
+            self.assertEqual(last.event, "socket.connect")  # each call still raises its own Blocked
+            self.assertEqual(egress.tripped, ("os.system", __name__, False))
+            with self.assertRaises(egress.Blocked) as cm:
+                egress.check()
+        self.assertEqual(cm.exception.event, "os.system")
+
+    @unittest.skipIf(os.name == "nt", "POSIX fork_exec; Windows CreateProcess is in the event table")
+    def test_spawn_child_is_blocked(self):
+        srv = self.listener()
+        with egress.guard(), self.assertRaises(egress.Blocked) as cm:
+            start_spawn_child(srv.getsockname())
+        self.assertEqual((cm.exception.event, cm.exception.module), (egress.FORK_EXEC, __name__))
+        real = claude_export.read
+        with mock.patch.object(claude_export, "read", lambda path: (start_spawn_child(srv.getsockname()),
+                                                                     real(path))[1]):
+            code, err = self.scan()
+        self.assertEqual(code, 4, err)
+        self.assertIn(f"error: {egress.FORK_EXEC} from {__name__} {EXIT_4}\n", err)
+        self.assertEqual(self.tree(), [])
+        with self.assertRaises(BlockingIOError):  # no child reached the listener
+            srv.accept()
+
+    def test_vetoed_hook_fails_closed(self):
+        """Another hook refuses sys.addaudithook: the guard does not start and the scan stops (exit 2).
+        In a new process: an audit hook cannot be removed."""
+        export = fx.claude_export(self.tmp.name)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("AGEN_SCAN_", "PYTHON"))}
+        env["PYTHONPATH"] = str(ROOT)
+        # CPython drops any Exception from a hook on sys.addaudithook and does not add the new hook.
+        # A hook that raises on the self-test event stops the guard too.
+        for event, reason in (("sys.addaudithook", "refused it"), (egress.SELFTEST, "stopped it (ValueError)")):
+            with self.subTest(event):
+                out = os.path.join(self.tmp.name, "veto-" + event)
+                code = ("import sys\n"
+                        "def veto(event, args):\n"
+                        f"    if event == {event!r}:\n"
+                        "        raise ValueError('no more hooks')\n"
+                        "sys.addaudithook(veto)\n"
+                        "from agenscan import egress\n"
+                        "from agenscan.__main__ import main\n"
+                        "try:\n"
+                        "    with egress.guard():\n"
+                        "        sys.audit('os.system', b'x')\n"
+                        "    print('guard: open')\n"
+                        "except egress.GuardError:\n"
+                        "    print('guard: GuardError, installed', egress._installed)\n"
+                        f"sys.exit(main(['scan', '--claude-export', {export!r}, '--model', 'off', '--out', {out!r}]))\n")
+                proc = subprocess.run([sys.executable, "-c", code], cwd=self.tmp.name, env=env, capture_output=True,
+                                      text=True, timeout=120)
+                self.assertIn("guard: GuardError, installed False", proc.stdout)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn(f"error: the egress guard cannot start: another audit hook in this Python {reason}. "
+                              "The scan did not read the input.", proc.stderr)
+                self.assertNotIn("read claude_export", proc.stderr)
+                self.assertEqual([n for _, _, ns in os.walk(out) for n in ns], [])
 
     def test_blocked_module_name_rules(self):
         stdlib = sysconfig.get_paths()["stdlib"]
@@ -294,6 +379,22 @@ class EgressTest(unittest.TestCase):
                 self.assertTrue(err.endswith(f"error: socket.getaddrinfo from {__name__} {EXIT_4}\n"), err)
                 self.assertEqual(self.tree(), [])
 
+    def test_swallowed_block_wins_over_system_exit(self):
+        class Stop(BaseException):
+            pass
+        for raised in (SystemExit(3), Stop()):
+            with self.subTest(type(raised).__name__):
+                def read(path):
+                    try:
+                        lookup()
+                    except BaseException:
+                        pass
+                    raise raised
+                with mock.patch.object(claude_export, "read", read):
+                    code, err = self.scan()
+                self.assertEqual(code, 4, err)
+                self.assertTrue(err.endswith(f"error: socket.getaddrinfo from {__name__} {EXIT_4}\n"), err)
+
     def test_unwritable_report_is_not_exit_4(self):
         with mock.patch("agenscan.report.os.replace", side_effect=PermissionError(13, "Permission denied")):
             code, err = self.scan()
@@ -326,6 +427,22 @@ class EgressTest(unittest.TestCase):
             self.assertEqual(code, 4, err)
             self.assertIn(EXIT_4, err)
             self.assertNotIn("--model off", err)
+        with self.subTest("default, model not installed: rules only"):
+            def not_installed(model_dir):
+                raise classifier.ModelNotInstalled("not installed")
+            args = ["scan", "--claude-export", fx.claude_export(self.tmp.name), "--out", self.out]
+            with self.reader(), mock.patch.object(classifier, "load", not_installed), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                code = main(args)
+            self.assertEqual(code, 4, err.getvalue())
+            self.assertIn("local model not installed", err.getvalue())
+            self.assertNotIn(MODEL_OFF, err.getvalue())
+        with self.subTest("inside load(): the numpy import"):
+            with mock.patch.object(classifier, "_import_numpy", lookup):
+                code, err = self.scan(model=True)
+            self.assertEqual(code, 4, err)
+            self.assertIn(f"error: socket.getaddrinfo from {__name__} {EXIT_4} {MODEL_OFF}\n", err)
+            self.assertNotIn("local model: agenscan-model", err)  # it never loaded
         with self.subTest("after the model loaded"):
             if not RUN_MODEL:
                 self.skipTest("numpy is not installed")
