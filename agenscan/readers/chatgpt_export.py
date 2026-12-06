@@ -1,0 +1,222 @@
+"""Reader for a ChatGPT data export (ZIP or folder), from a personal or an Edu account.
+
+The user asks for the export in the ChatGPT settings and gets a ZIP link by email. A Business or Enterprise
+workspace cannot export. This reader reads `conversations.json`, or `conversations-<n>.json` in name order,
+and `user.json` for the owner.
+
+OpenAI publishes no schema. The field names come from open-source parsers (research: the `sources-research.md`
+panel note, section 1). The reader reads every node of `mapping` that has a message, on every branch: an
+edited prompt also left the machine. It counts every content type and part that it does not read.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import math
+import os
+import re
+import zipfile
+from typing import Any, Iterator
+
+from ..records import ASSISTANT, TOOL_RESULT, USER, InputError, ReadStats, Record
+from .common import MAX_TEXT
+
+SOURCE = "chatgpt_export"
+DEFAULT_OWNER = "chatgpt user"
+CONVERSATIONS = re.compile(r"^conversations(?:-\d+)?\.json$")  # never `shared_conversations.json`
+USER_FILE = "user.json"
+ROLES = {"user": USER, "assistant": ASSISTANT, "tool": TOOL_RESULT}
+# Content types known from the parsers that hold no text this reader reads: counted in `skipped`.
+NOT_READ = frozenset({"thoughts", "reasoning_recap", "tether_quote", "tether_browsing_display", "sonic_webpage",
+                      "system_error", "computer_output", "user_editable_context", "model_editable_context"})
+KNOWN_PARTS = frozenset({"image_asset_pointer"})
+MAX_KEYS = 20
+
+
+def _label(value: Any) -> str:
+    """A short label for a stats key. The values come from the file."""
+    return str(value)[:40]
+
+
+def _parse(name: str, data: bytes) -> Any:
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise InputError(f"{name} is not valid JSON. The export is damaged or not complete.") from None
+
+
+def _load(path: str) -> tuple[list[tuple[str, Any]], Any, bool]:
+    """(conversation files as (name, data) in name order, user.json data, user.json found)."""
+    files: list[tuple[str, Any]] = []
+    user, has_user = None, False
+    if os.path.isdir(path):
+        found = []
+        for root, dirs, names in os.walk(path):
+            dirs.sort()
+            found.extend(os.path.join(root, n) for n in names if CONVERSATIONS.match(n) or n == USER_FILE)
+        for full in sorted(found, key=lambda f: (os.path.basename(f), f)):
+            with open(full, "rb") as fh:
+                data = _parse(f"{path}: {os.path.basename(full)}", fh.read())
+            if os.path.basename(full) == USER_FILE:
+                if not has_user:
+                    user, has_user = data, True
+            else:
+                files.append((os.path.basename(full), data))
+        return files, user, has_user
+    if not os.path.isfile(path) or not zipfile.is_zipfile(path):
+        raise InputError(f"{path}: not a folder and not a ZIP file")
+    with zipfile.ZipFile(path) as zf:
+        members = [i for i in zf.infolist() if not i.is_dir()]
+        for info in sorted(members, key=lambda i: (os.path.basename(i.filename), i.filename)):
+            base = os.path.basename(info.filename)
+            if not (CONVERSATIONS.match(base) or base == USER_FILE):
+                continue
+            data = _parse(f"{path}: {base}", zf.read(info))
+            if base == USER_FILE:
+                if not has_user:
+                    user, has_user = data, True
+            else:
+                files.append((base, data))
+    return files, user, has_user
+
+
+def _owner(user: Any, has_user: bool, stats: ReadStats) -> str:
+    if not has_user:
+        stats.skipped["user.json:missing"] += 1
+        return DEFAULT_OWNER
+    if not isinstance(user, dict):
+        stats.unrecognized["user.json:not_object"] += 1
+        return DEFAULT_OWNER
+    for key in ("email", "id"):
+        if isinstance(user.get(key), str) and user[key].strip():
+            return user[key].strip()[:300]
+    return DEFAULT_OWNER
+
+
+def _shape(data: Any) -> str:
+    """Key names or the type name of a top level: never a value."""
+    if isinstance(data, dict):
+        keys = sorted(str(k)[:40] for k in data)
+        more = f", and {len(keys) - MAX_KEYS} more" if len(keys) > MAX_KEYS else ""
+        return f"an object with the keys {', '.join(keys[:MAX_KEYS])}{more}"
+    return f"a {type(data).__name__}"
+
+
+def read(path: str) -> tuple[Iterator[Record], ReadStats]:
+    stats = ReadStats()
+    files, user, has_user = _load(path)
+    stats.files_read = len(files) + (1 if has_user else 0)
+    if not files:
+        raise InputError(f"{path}: conversations.json not found. This is not a ChatGPT data export.")
+    for name, data in files:
+        if not isinstance(data, list):
+            raise InputError(f"{path}: {name}: the top level is {_shape(data)}, not a list. "
+                             "The export format is not known.")
+    owner = _owner(user, has_user, stats)
+    records: list[Record] = []
+    total = 0
+    for _, conversations in files:
+        total += len(conversations)
+        for conv in conversations:
+            records.extend(_conversation(conv, owner, stats))
+    stats.records = len(records)
+    stats.user_records = sum(1 for r in records if r.role == USER)
+    if total and stats.records == 0:
+        raise InputError(f"{path}: {total} conversations found, 0 records parsed. "
+                         f"The export format is not known: {dict(stats.unrecognized)}")
+    return iter(records), stats
+
+
+def _iso(value: Any) -> str:
+    """Unix seconds as UTC ISO 8601, or "" when the value is not a time."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return ""
+    try:
+        moment = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _conversation(conv: Any, owner: str, stats: ReadStats) -> Iterator[Record]:
+    if not isinstance(conv, dict):
+        stats.unrecognized["conversation:not_object"] += 1
+        return
+    conv_id = conv.get("conversation_id") or conv.get("id")
+    mapping = conv.get("mapping")
+    if not isinstance(conv_id, str) or not conv_id or not isinstance(mapping, dict):
+        stats.unrecognized["conversation:no_id_or_mapping"] += 1
+        return
+    stats.conversations += 1
+    base = dict(source=SOURCE, user=owner, conversation_id=conv_id[:200], title=str(conv.get("title") or "")[:300])
+    started = _iso(conv.get("create_time"))
+    for node in mapping.values():  # every node, on every branch, in file order
+        if not isinstance(node, dict):
+            stats.unrecognized["node:not_object"] += 1
+            continue
+        msg = node.get("message")
+        if msg is None:
+            stats.skipped["node:no_message"] += 1  # the root, and a node with no message
+            continue
+        if not isinstance(msg, dict):
+            stats.unrecognized["message:not_object"] += 1
+            continue
+        record = _message(msg, base, started, stats)
+        if record is not None:
+            yield record
+
+
+def _message(msg: dict, base: dict, started: str, stats: ReadStats) -> Record | None:
+    author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
+    role_name = author.get("role")
+    if role_name == "system":
+        stats.skipped["role:system"] += 1
+        return None
+    role = ROLES.get(role_name) if isinstance(role_name, str) else None
+    if role is None:
+        stats.unrecognized[f"author.role={_label(role_name)!r}"] += 1
+        return None
+    metadata = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+    if isinstance(metadata.get("attachments"), list) and metadata["attachments"]:
+        stats.skipped["attachment:not_read"] += len(metadata["attachments"])  # the export holds no file text
+    content = msg.get("content")
+    if not isinstance(content, dict) or not isinstance(content.get("content_type"), str):
+        stats.unrecognized["content:shape"] += 1
+        return None
+    kind = content["content_type"]
+    if kind in ("text", "multimodal_text"):
+        text = _parts(content.get("parts"), stats)
+    elif kind in ("code", "execution_output"):
+        text = content.get("text") if isinstance(content.get("text"), str) else ""
+        if kind == "execution_output":
+            role = TOOL_RESULT
+    elif kind in NOT_READ:
+        stats.skipped[f"content:{kind}"] += 1
+        return None
+    else:
+        stats.unrecognized[f"content:{_label(kind)}"] += 1
+        return None
+    if not text.strip():
+        stats.skipped["message:empty"] += 1
+        return None
+    tool = author.get("name") if role == TOOL_RESULT and isinstance(author.get("name"), str) else ""
+    return Record(role=role, text=text[:MAX_TEXT], tool_name=tool[:200],
+                  timestamp=_iso(msg.get("create_time")) or started, **base)
+
+
+def _parts(parts: Any, stats: ReadStats) -> str:
+    """The string parts of a text or multimodal_text content. Other parts are counted, not read."""
+    if not isinstance(parts, list):
+        stats.unrecognized["content:parts_not_list"] += 1
+        return ""
+    texts = []
+    for part in parts:
+        if isinstance(part, str):
+            texts.append(part)
+        elif isinstance(part, dict) and part.get("content_type") in KNOWN_PARTS:
+            stats.skipped[f"part:{part['content_type']}"] += 1
+        elif isinstance(part, dict):
+            stats.unrecognized[f"part:{_label(part.get('content_type'))}"] += 1
+        else:
+            stats.unrecognized[f"part:{type(part).__name__}"] += 1
+    return "\n".join(t for t in texts if t)
