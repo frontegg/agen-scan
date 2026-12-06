@@ -418,3 +418,41 @@ class RealIsolationTest(unittest.TestCase):
                 f"try: s.connect(('127.0.0.1',{port}))\nexcept OSError: sys.exit(0)\nsys.exit(1)\n")
         r = self.subprocess.run([*self.prefix, sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, "the connect to a host listener worked under isolation")
+
+    def test_fetch_then_isolated_scan(self):
+        """`--isolate --fetch-claude`: the parent fetches from a loopback mock, then the isolated child scans."""
+        import json
+        import threading
+        from collections import Counter
+        from tests import synthetic
+        world = synthetic.make_world(seed=21, size=12)
+        dump, out = os.path.join(self.tmp, "claude-api"), os.path.join(self.tmp, "fetch-report")
+        argv = ["scan", "--isolate", "--fetch-claude", dump, "--model", "off", "--out", out]
+        env = {k: v for k, v in os.environ.items() if k not in (cli.ISOLATED_ENV, "AGEN_SCAN_DEBUG")}
+        lines, at_fetch = [], None
+        with synthetic.MockClaudeApi(world) as api:
+            env.update({"ANTHROPIC_COMPLIANCE_ACCESS_KEY": world.api_key, "AGEN_SCAN_API_BASE": api.base_url})
+            proc = self.subprocess.Popen([sys.executable, "-m", "agenscan", *argv], env=env, text=True,
+                                         stdout=self.subprocess.DEVNULL, stderr=self.subprocess.PIPE)
+            timer = threading.Timer(300, proc.kill)
+            timer.start()
+            try:
+                for line in proc.stderr:
+                    lines.append(line)
+                    if line.startswith("fetched ") and " chats into " in line:
+                        at_fetch = api.requests
+                code = proc.wait()
+            finally:
+                timer.cancel()
+                proc.stderr.close()
+            final = api.requests
+        stderr = "".join(lines)
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(f"fetched {len(world.conversations)} chats into {dump}\n", lines)
+        self.assertEqual(at_fetch, final, "a request reached the mock after the fetch")
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            found = Counter((f["category"], f["rule_id"]) for f in json.load(fh)["findings"] if f["detector"] == "rule")
+        self.assertEqual(set(found), world.expected)
+        self.assertEqual(found, world.plants)
+        self.assertTrue(os.path.exists(os.path.join(out, "report.html")))
+        self.assertEqual(os.stat(dump).st_mode & 0o777, 0o700)
