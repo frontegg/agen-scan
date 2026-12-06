@@ -218,10 +218,18 @@ def build(records: Iterable[Record], model_findings: list, out_dir: str, counts:
     counts.update(pages=pages, findings=len(findings), calls=len(calls))
 
 
+class _ChunkMark:
+    title = "Top-scoring chunk"
+
+
+_CHUNK_MARK = _ChunkMark()
+
+
 def _top_chunks(items: list, recs: list, classifier) -> str:
     """Per model label: the score line and the user message that holds the top-scoring chunk.
 
-    WordPiece keeps no character offsets, so the whole message is shown (a long one by the usual windows)."""
+    WordPiece keeps no character offsets: the chunk is found word by word (`Classifier.chunk_span`) and marked.
+    A long message shows the chunk with the usual text around it; without a span, the start of the message."""
     from .report import model_text
     out = ""
     for f in items:
@@ -232,15 +240,20 @@ def _top_chunks(items: list, recs: list, classifier) -> str:
             continue
         index, chunk = f.top
         text = recs[index].text
-        total = ""
+        total, spans = "", []
         if classifier is not None:
             try:
                 total = f" of {len(classifier.chunks(text)[0])}"
-            except Exception:
-                total = ""
+                span = classifier.chunk_span(text, chunk)
+                if span is not None:
+                    spans = [(span[0], min(span[1], span[0] + FULL_TEXT), _CHUNK_MARK)]
+            except MemoryError:  # as Scorer.add: never caught
+                raise
+            except Exception:  # a text that cannot be tokenized: no count, the start of the message
+                total, spans = "", []
         out += (f'<div class="msg"><div class="head"><span class="role user">user</span>'
                 f'<span>Top-scoring chunk: chunk {chunk + 1}{total} of record '
-                f'<a href="#r{index}">#{index}</a></span></div><pre>{render_text(text, [])}</pre></div>')
+                f'<a href="#r{index}">#{index}</a></span></div><pre>{render_text(text, spans)}</pre></div>')
     return f"<h2>Local model labels</h2>{out}" if out else ""
 
 

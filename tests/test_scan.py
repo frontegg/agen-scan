@@ -34,6 +34,9 @@ from tests.needs import requires_numpy
 ROOT = Path(__file__).resolve().parent.parent
 
 
+LOWER_PRIORITY = classifier.lower_priority  # the real one: setUp patches it out
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -484,7 +487,7 @@ class CliTest(Base):
         super().setUp()
         # Hide only the agenscan_model lookup: --model-dir still counts, and a box with the model stays hermetic.
         for name, new in (("installed", lambda model_dir: model_dir is not None),
-                          ("lower_priority", lambda: None)):  # os.nice cannot be undone in the test process
+                          ("lower_priority", lambda **k: True)):  # os.nice cannot be undone in the test process
             patcher = mock.patch.object(classifier, name, new)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -564,6 +567,30 @@ class CliTest(Base):
     def scan(self, *extra, export=None):
         return self.run_cli("scan", "--claude-export", export or fx.claude_export(self.tmp.name),
                             "--out", self.out, *extra)
+
+    def test_priority_failure_is_noted_once(self):
+        with self.stub(), mock.patch.object(classifier, "lower_priority", LOWER_PRIORITY), \
+                mock.patch("os.nice", create=True, side_effect=PermissionError(1, "Operation not permitted")):
+            code, _, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.count("note: could not lower the process priority (PermissionError)."), 1)
+        with self.stub(), mock.patch.object(classifier, "lower_priority", LOWER_PRIORITY), \
+                mock.patch("os.nice", create=True, return_value=10):
+            code, _, err = self.scan()
+        self.assertNotIn("could not lower", err)
+
+    def test_forensic_model_block_shows_the_top_scoring_chunk(self):
+        export = self.export(("hello " * 1024) + "salary")
+        with self.stub():
+            code, _, err = self.scan("--forensic", export=export)
+        self.assertEqual(code, 0, err)
+        pages = os.listdir(os.path.join(self.out, "forensic", "c"))
+        self.assertEqual(len(pages), 1)
+        page = self.text(os.path.join("forensic", "c", pages[0]))
+        block = page[page.index("<h2>Local model labels</h2>"):page.index("<h2>Findings in this conversation")]
+        self.assertIn("chunk 3 of 3", block)
+        self.assertIn("salary", block)                       # the chunk text, not only the first 1,500 characters
+        self.assertIn("characters not shown", block)         # the usual cap: the start, then a gap
 
     def doc(self):
         with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
@@ -1410,7 +1437,7 @@ class ModelScanTest(Base):
         self.model = os.path.join(self.tmp.name, "model")
         mfx.make_model(self.model)
         self.out = os.path.join(self.tmp.name, "report")
-        for name, new in (("installed", lambda model_dir: model_dir is not None), ("lower_priority", lambda: None)):
+        for name, new in (("installed", lambda model_dir: model_dir is not None), ("lower_priority", lambda **k: True)):
             patcher = mock.patch.object(classifier, name, new)
             patcher.start()
             self.addCleanup(patcher.stop)

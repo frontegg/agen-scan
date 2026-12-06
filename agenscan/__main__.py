@@ -247,7 +247,8 @@ def _guarded_scan(args, run: _Run) -> int:
         return chosen
     clf, model_reason = chosen
     if clf is not None:
-        classifier.lower_priority()
+        classifier.lower_priority(on_error=lambda exc: _err(
+            f"note: could not lower the process priority ({type(exc).__name__})."))
         from .analyze import can_fire
         if not can_fire(clf):
             _err("local model: no category passed the quality check in this version; scoring skipped.")
@@ -437,10 +438,30 @@ def _run_isolated(argv: list) -> int:
     return 128 - code if code < 0 else code  # killed by signal N: the shell code 128 + N
 
 
+def _site_dirs() -> set:
+    """The real paths of the site directories of this Python (global and user)."""
+    import site
+    dirs = []
+    try:
+        dirs += site.getsitepackages()
+    except AttributeError:  # an old virtualenv's site module
+        pass
+    try:
+        dirs.append(site.getusersitepackages())
+    except AttributeError:
+        pass
+    return {os.path.realpath(d) for d in dirs if d}
+
+
 def _child_env() -> dict:
-    """The child's environment: the marker, and the folder of this agenscan first on PYTHONPATH."""
+    """The child's environment: the marker, and the folder of this agenscan first on PYTHONPATH.
+
+    An installed agenscan lives in a site directory, which the child has on sys.path already: that folder is
+    not added, because on PYTHONPATH it would come before the standard library."""
     env = {**os.environ, ISOLATED_ENV: str(os.getpid())}
     root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
+    if os.path.realpath(root) in _site_dirs():
+        return env
     old = env.get("PYTHONPATH")
     env["PYTHONPATH"] = root + os.pathsep + old if old else root
     return env
@@ -453,26 +474,56 @@ def _interrupted() -> int:
 
 def _is_isolated_child() -> bool:
     """The marker is the pid of our parent. A stale or hand-set value does not match and is ignored.
+    The marker only says "do not start the tool again". It is not proof: _isolated_ok() then checks.
     This works only because `unshare` without `--fork` and `sandbox-exec` run the command in place: the
     child's parent pid is then the pid of the process that started the tool."""
     return os.environ.get(ISOLATED_ENV) == str(os.getppid())
 
 
 def _isolated_ok() -> bool:
-    """On Linux the child must see no network interface but `lo` before the guard starts.
+    """Proof, on every platform, that this process has no network. The marker is never enough.
 
-    It reads /proc/self/net/dev, which follows the network namespace of this process. /sys/class/net is
-    wrong: it shows the namespace of whoever mounted sysfs, and a plain `unshare -rn` does not remount it,
-    so an isolated child would still list the host interfaces. A read or parse error fails closed."""
-    if not sys.platform.startswith("linux"):
-        return True
+    Linux: /proc/self/net/dev lists only `lo`. It follows the network namespace of this process.
+    /sys/class/net is wrong: it shows the namespace of whoever mounted sysfs, and a plain `unshare -rn` does
+    not remount it, so an isolated child would still list the host interfaces.
+    macOS: a loopback connection to a listener in this process must fail with PermissionError (EPERM), as
+    `sandbox-exec (deny network*)` makes it. A connection that works, or any other error, is not proof.
+    Other systems: no proof, so False. Runs before the egress guard (which blocks bind and connect).
+    Any error fails closed."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/net/dev", encoding="ascii") as f:
+                lines = f.read().splitlines()[2:]  # two header lines
+            names = {line.partition(":")[0].strip() for line in lines if line.strip()}
+        except (OSError, ValueError):
+            return False
+        return names == {"lo"}
+    if sys.platform == "darwin":
+        return _loopback_denied()
+    return False
+
+
+def _loopback_denied() -> bool:
+    """True only when the sandbox refuses a loopback bind or connect with PermissionError."""
+    import socket
+    listener = client = None
     try:
-        with open("/proc/self/net/dev", encoding="ascii") as f:
-            lines = f.read().splitlines()[2:]  # two header lines
-        names = {line.partition(":")[0].strip() for line in lines if line.strip()}
-    except (OSError, ValueError):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client.settimeout(5)
+        client.connect(("127.0.0.1", port))
+    except PermissionError:
+        return True
+    except OSError:  # refused, timed out, or another error: not proof
         return False
-    return names == {"lo"}
+    finally:
+        for sock in (client, listener):
+            if sock is not None:
+                sock.close()
+    return False  # the connection worked: there is a network
 
 
 def main(argv=None) -> int:

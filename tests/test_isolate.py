@@ -154,6 +154,27 @@ class IsolateTest(unittest.TestCase):
             scan.assert_not_called()
         run.assert_not_called()
 
+    def test_site_packages_root_is_not_put_on_pythonpath(self):
+        for before in (None, "/x"):
+            env = {} if before is None else {"PYTHONPATH": before}
+            popen = child(0)
+            with mock.patch("site.getsitepackages", return_value=[ROOT + os.sep]), \
+                    mock.patch("site.getusersitepackages", return_value="/nowhere"):
+                code, _ = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), env, popen)
+            self.assertEqual(code, 0)
+            (real,) = popen.call_args_list
+            self.assertEqual(real.kwargs["env"].get("PYTHONPATH"), before)  # unchanged: site-packages is on sys.path
+        popen = child(0)
+        with mock.patch("site.getsitepackages", return_value=["/usr/lib/python3/dist-packages"]), \
+                mock.patch("site.getusersitepackages", return_value=ROOT):
+            run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), None, popen)
+        self.assertEqual(popen.call_args_list[0].kwargs["env"].get("PYTHONPATH"), None)  # user site counts too
+        popen = child(0)
+        with mock.patch("site.getsitepackages", return_value=["/usr/lib/python3/dist-packages"]), \
+                mock.patch("site.getusersitepackages", return_value="/nowhere"):
+            run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), {"PYTHONPATH": "/x"}, popen)
+        self.assertEqual(popen.call_args_list[0].kwargs["env"]["PYTHONPATH"], ROOT + os.pathsep + "/x")  # a clone
+
     def test_child_killed_by_signal(self):
         code, _ = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), popen=child(-9))
         self.assertEqual(code, 137)
@@ -165,6 +186,85 @@ class IsolateTest(unittest.TestCase):
         self.assertEqual(err, "interrupted: the report is not complete. Run the scan again.\n")
         self.assertEqual(run.call_count, 1)
         popen.assert_not_called()
+
+
+class FakeSocket:
+    """socket.socket for the macOS probe: `bind` and `connect` raise the given errors (None: they work)."""
+
+    def __init__(self, bind=None, connect=None):
+        self.bind_error, self.connect_error, self.made = bind, connect, []
+
+    def __call__(self, *args, **kw):
+        test = self
+        test.made.append(args)
+
+        class Sock:
+            def settimeout(self, t):
+                pass
+
+            def bind(self, addr):
+                if test.bind_error:
+                    raise test.bind_error
+
+            def listen(self, n):
+                pass
+
+            def getsockname(self):
+                return ("127.0.0.1", 40000)
+
+            def connect(self, addr):
+                if test.connect_error:
+                    raise test.connect_error
+
+            def close(self):
+                pass
+        return Sock()
+
+
+class IsolationProofTest(unittest.TestCase):
+    """_isolated_ok() proves isolation itself on every platform: the marker alone is not proof."""
+
+    def ok(self, platform, sock=None):
+        with mock.patch.object(sys, "platform", platform), mock.patch("socket.socket", sock or FakeSocket()):
+            return cli._isolated_ok()
+
+    def test_macos_needs_the_sandbox_to_refuse_a_loopback_connection(self):
+        eperm = PermissionError(1, "Operation not permitted")
+        self.assertTrue(self.ok("darwin", FakeSocket(bind=eperm)))
+        self.assertTrue(self.ok("darwin", FakeSocket(connect=eperm)))
+        self.assertFalse(self.ok("darwin", FakeSocket()))                               # it connected
+        self.assertFalse(self.ok("darwin", FakeSocket(connect=ConnectionRefusedError(61, "refused"))))
+        self.assertFalse(self.ok("darwin", FakeSocket(connect=TimeoutError())))
+        self.assertFalse(self.ok("darwin", FakeSocket(bind=OSError(48, "in use"))))
+
+    def test_other_platforms_are_never_isolated(self):
+        for platform in ("win32", "freebsd14", "cygwin"):
+            sock = FakeSocket(bind=PermissionError(1, "x"))
+            self.assertFalse(self.ok(platform, sock), platform)
+            self.assertEqual(sock.made, [])
+
+    def test_hand_set_marker_does_not_skip_the_check(self):
+        for platform in ("darwin", "win32"):
+            with mock.patch.object(cli, "_scan") as scan, mock.patch("socket.socket", FakeSocket()):
+                code, err = run_main(platform, {}, mock.Mock(), env={cli.ISOLATED_ENV: str(os.getppid())})
+            self.assertEqual((code, err), (2, cli.UNAVAILABLE + "\n"), platform)
+            scan.assert_not_called()
+
+    def test_real_child_with_a_forged_marker_refuses_the_scan(self):
+        if sys.platform.startswith("linux"):
+            with open("/proc/self/net/dev", encoding="ascii") as f:
+                if {l.partition(":")[0].strip() for l in f.read().splitlines()[2:] if l.strip()} == {"lo"}:
+                    self.skipTest("this process has no network: the forged marker would be true here")
+        with tempfile.TemporaryDirectory() as tmp:
+            from tests import fixtures as fx
+            out = os.path.join(tmp, "report")
+            env = {**os.environ, cli.ISOLATED_ENV: str(os.getpid())}  # the child's parent pid: the marker matches
+            r = subprocess.run([sys.executable, "-m", "agenscan", "scan", "--isolate", "--model", "off",
+                                "--claude-export", fx.claude_export(tmp), "--out", out],
+                               capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn(cli.UNAVAILABLE, r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(out, "report.html")))
 
 
 @unittest.skipUnless(os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1", "set AGEN_SCAN_ISOLATE_SMOKE=1 to run")

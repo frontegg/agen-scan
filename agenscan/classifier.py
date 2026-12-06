@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -273,6 +274,25 @@ class Classifier:
         if len(chunks) > MAX_CHUNKS:
             chunks, cut = chunks[:MAX_CHUNKS], True
         return chunks, cut
+
+    def chunk_span(self, text: str, index: int) -> tuple[int, int] | None:
+        """The character span (start, end) of chunk `index` of `text`, as chunks() makes it; None if no such chunk.
+
+        WordPiece keeps no character offsets, so the span is found word by word: it starts and ends at
+        whitespace, and covers every word that has a token in the chunk."""
+        first, last = index * CHUNK_TOKENS, (index + 1) * CHUNK_TOKENS
+        if index < 0 or index >= MAX_CHUNKS:
+            return None
+        unk = self._tokenizer.unk_id
+        body = text[:MAX_CHARS]
+        count, start = 0, None
+        for word in re.finditer(r"\S+", body):
+            count += sum(1 for i in self._tokenizer.encode(word.group()) if i != unk)
+            if start is None and count > first:
+                start = word.start()
+            if start is not None and count >= last:
+                return start, word.end()
+        return (start, len(body)) if start is not None else None
 
     def score(self, chunks: list[list[int]]) -> list[list[float]]:
         """10 scores per chunk in CATEGORIES order, rounded to 4 decimals, as Python floats.

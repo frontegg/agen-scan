@@ -62,7 +62,7 @@ class EgressTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for name, new in (("installed", lambda model_dir: model_dir is not None),
-                          ("lower_priority", lambda: None)):  # os.nice cannot be undone in the test process
+                          ("lower_priority", lambda **k: True)):  # os.nice cannot be undone in the test process
             patcher = mock.patch.object(classifier, name, new)
             patcher.start()
             self.addCleanup(patcher.stop)

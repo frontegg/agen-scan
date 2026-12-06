@@ -399,13 +399,18 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   guard. This also covers native code that the guard does not see. It never
   runs without isolation: if the tool is missing or fails, the scan stops
   with exit 2. The new process runs the same Python with `-P` and the same
-  command line. It imports agenscan from the same folder as the parent: that
-  folder comes first on `PYTHONPATH`, and `-P` keeps the current folder off
-  the import path. On Ctrl-C the parent waits for the new process to remove
-  its temp files. The parent sets `AGEN_SCAN_ISOLATED` to its own pid, and the new process
-  accepts it only when it equals its parent pid. A value set by hand (for
-  example `1`) is not trusted and is ignored. On Linux the new process also
-  checks that `/proc/self/net/dev` lists only `lo`, else it exits 2.
+  command line. It imports agenscan from the same folder as the parent: when
+  that folder is not a site-packages folder (a clone), it comes first on
+  `PYTHONPATH`; an installed agenscan is found on the normal path. `-P` keeps
+  the current folder off the import path. On Ctrl-C the parent waits for the
+  new process to remove its temp files. The parent sets `AGEN_SCAN_ISOLATED`
+  to its own pid, and the new process accepts it only when it equals its
+  parent pid. The marker is not trusted alone: it only stops a second start.
+  Before the scan, the new process proves that it is isolated, else it
+  exits 2. Linux: `/proc/self/net/dev` lists only `lo`. macOS: a connection
+  to a loopback listener in the same process fails with "Operation not
+  permitted". Other systems: no proof, so exit 2. A marker set by hand
+  therefore cannot start a scan with the network on.
 - **What the guard is not.** It stops accidental network and process calls from
   Python code: agenscan, its readers and the Python code of numpy. It is not a
   barrier against malicious code in the same process. `ctypes` calls, native
@@ -557,8 +562,8 @@ network. 1.0 removes Ollama.
 counts user messages); `summary.by_category` holds all 10 categories with
 `state`, `detectors` and `reason`, and `worst: null` for a row with no finding;
 each finding has `score` (`null` for a rule finding); `findings` holds all
-findings, and `findings_omitted` counts only the findings that the HTML leaves
-out. 0.1 and 1.0 risk scores are not comparable.
+findings, and `html_findings_omitted` (was `findings_omitted`) counts only the
+findings that the HTML leaves out. 0.1 and 1.0 risk scores are not comparable.
 
 Rollback to 0.1: `git checkout v0.1.0 && docker compose build scan && docker compose run --rm pull`.
 
