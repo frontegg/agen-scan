@@ -11,17 +11,17 @@ from unittest import mock
 from agenscan import classifier
 from agenscan.__main__ import main
 from agenscan.readers import chatgpt_export
-from agenscan.records import ASSISTANT, TOOL_RESULT, USER, InputError
+from agenscan.records import ASSISTANT, TOOL_CALL, TOOL_RESULT, USER, InputError
 from tests import fixtures as fx
 from tests import model_fixture as mfx
 from tests import synthetic
 from tests.needs import requires_numpy
 
 
-def _node(nid, parent, role, content, name=None, t=1790812800.0, children=()):
+def _node(nid, parent, role, content, name=None, t=1790812800.0, children=(), recipient="all"):
     return {"id": nid, "parent": parent, "children": list(children), "message": {
         "id": nid, "author": {"role": role, "name": name}, "create_time": t, "content": content,
-        "weight": 1.0, "metadata": {}, "recipient": "all", "channel": None}}
+        "weight": 1.0, "metadata": {}, "recipient": recipient, "channel": None}}
 
 
 def _text(*parts):
@@ -120,6 +120,23 @@ class ChatGptExportTest(unittest.TestCase):
         self.assertNotIn("Zx9Kq7Lm2Pw4Rt6Y", " ".join(r.text for r in records))
         self.assertEqual((stats.user_records, stats.files_read), (2, 2))
 
+    def test_chatgpt_assistant_message_to_a_tool_is_a_tool_call(self):
+        """`recipient` names the tool that an assistant message goes to; `all` is the answer to the user."""
+        code = {"content_type": "code", "language": "python", "text": "print(open('data.csv').read())"}
+        mapping = {
+            "u": _node("u", None, "user", _text("plot the sales")),
+            "py": _node("py", "u", "assistant", code, recipient="python"),
+            "web": _node("web", "py", "assistant", _text('search("acme salary bands")'), recipient="browser"),
+            "img": _node("img", "web", "assistant", _text('{"prompt": "a chart"}'), recipient="dalle.text2im"),
+            "a": _node("a", "img", "assistant", _text("Here it is."), recipient="all"),
+            "none": _node("none", "a", "assistant", _text("No recipient."), recipient=None),
+        }
+        records, stats = self.read(self.write([_conversation(mapping, "none")]))
+        self.assertEqual([(r.role, r.tool_name) for r in records], [
+            (USER, ""), (TOOL_CALL, "python"), (TOOL_CALL, "browser"), (TOOL_CALL, "dalle.text2im"),
+            (ASSISTANT, ""), (ASSISTANT, "")])
+        self.assertEqual(stats.user_records, 1)
+
     def test_chatgpt_owner_falls_back(self):
         mapping = {"u": _node("u", None, "user", _text("hi"))}
         cases = (({"id": "user-abc", "email": ""}, "user-abc", 0), ({}, "chatgpt user", 0),
@@ -204,7 +221,7 @@ class ChatGptModelTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.model = os.path.join(self.tmp.name, "model")
         mfx.make_model(self.model)
-        for name, new in (("installed", lambda model_dir: model_dir is not None), ("lower_priority", lambda: None)):
+        for name, new in (("installed", lambda model_dir: model_dir is not None), ("lower_priority", lambda **k: True)):
             patcher = mock.patch.object(classifier, name, new)
             patcher.start()
             self.addCleanup(patcher.stop)

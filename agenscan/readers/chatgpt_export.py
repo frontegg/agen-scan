@@ -18,7 +18,7 @@ import re
 import zipfile
 from typing import Any, Iterator
 
-from ..records import ASSISTANT, TOOL_RESULT, USER, InputError, ReadStats, Record
+from ..records import ASSISTANT, TOOL_CALL, TOOL_RESULT, USER, InputError, ReadStats, Record
 from .common import MAX_TEXT
 
 SOURCE = "chatgpt_export"
@@ -206,6 +206,9 @@ def _message(msg: dict, base: dict, started: str, stats: ReadStats) -> Record | 
         stats.skipped["message:empty"] += 1
         return None
     tool = author.get("name") if role == TOOL_RESULT and isinstance(author.get("name"), str) else ""
+    recipient = msg.get("recipient")
+    if role == ASSISTANT and isinstance(recipient, str) and recipient not in ("", "all"):
+        role, tool = TOOL_CALL, recipient  # an assistant message to a tool (python, browser, dalle.text2im)
     return Record(role=role, text=text[:MAX_TEXT], tool_name=tool[:200],
                   timestamp=_iso(msg.get("create_time")) or started, **base)
 

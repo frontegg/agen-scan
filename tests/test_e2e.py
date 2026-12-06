@@ -433,6 +433,23 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(requests, 0)
         self.assertFalse(os.path.exists(self.path("pre-dump")))
 
+    def test_missing_input_paths_stop_before_the_fetch(self):
+        """Every other input path must exist before the first request: a typo does not cost a long fetch."""
+        world = synthetic.make_world(seed=19, size=2)
+        missing = self.path("no-such-input")
+        with synthetic.MockClaudeApi(world) as api, \
+                mock.patch.dict(os.environ, {KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url}):
+            for flag in ("--claude-export", "--chatgpt-export", "--device-bundles", "--claude-api-dump"):
+                with self.subTest(flag=flag):
+                    code, err = _main("scan", "--fetch-claude", self.path("miss-dump"), flag, missing,
+                                      "--model", "off", "--out", self.path("miss-report"))
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(f"error: {flag} {missing} does not exist.", err)
+            requests = api.requests
+        self.assertEqual(requests, 0)
+        self.assertFalse(os.path.exists(self.path("miss-dump")))
+        self.assertFalse(os.path.exists(self.path("miss-report")))
+
     def test_interrupt_during_the_fetch(self):
         world = synthetic.make_world(seed=18, size=2)
         dump = self.path("int-dump")

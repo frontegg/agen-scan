@@ -241,7 +241,9 @@ agen-scan scan --chatgpt-export /path/to/chatgpt-export.zip --out ./agen-scan-re
   (`email`, else `id`, else `chatgpt user`). A ZIP file or the unpacked folder.
 - It reads every message of each chat, also the first version of an edited
   prompt: that version also left the computer.
-- User, assistant and tool messages are read; system messages are not. Text,
+- User, assistant and tool messages are read; system messages are not. An
+  assistant message to a tool (its `recipient` is not `all`, for example
+  `python` or `browser`) is a tool call with that tool name. Text,
   code and code output are read. Images, reasoning (`thoughts`) and other
   content types are counted in the read statistics of the report, not read.
 - OpenAI publishes no schema for the export. The field names come from

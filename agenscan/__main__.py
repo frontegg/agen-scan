@@ -182,7 +182,7 @@ def _fetch_stage(args, run) -> int | None:
 
     The cheap checks of the scan run first, so that a long fetch does not end in a usage error.
     A fetch error stops before the scan (exit 2). DIR stays: it can be scanned again with --claude-api-dump."""
-    problem = _model_usage_error(args, precheck=True) or _report_folder_error(args.out)
+    problem = _model_usage_error(args, precheck=True) or _input_path_error(args) or _report_folder_error(args.out)
     if problem:
         _err(problem)
         return 2
@@ -198,6 +198,17 @@ def _fetch_stage(args, run) -> int | None:
     run.fetched = args.fetch_claude
     run.step("reading the export")
     args.claude_api_dump.append(args.fetch_claude)
+    return None
+
+
+def _input_path_error(args) -> str | None:
+    """The error line for an input path that does not exist, else None. Checked before a fetch: a typo in
+    another input must not cost a long fetch."""
+    for flag, paths in (("--claude-export", args.claude_export), ("--chatgpt-export", args.chatgpt_export),
+                        ("--device-bundles", args.device_bundles), ("--claude-api-dump", args.claude_api_dump)):
+        for path in paths:
+            if not os.path.exists(path):
+                return f"error: {flag} {path} does not exist."
     return None
 
 
