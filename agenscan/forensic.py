@@ -131,14 +131,14 @@ def render_text(text: str, spans: list) -> str:
     return "".join(out)
 
 
-def _write(path: str, content: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
-        fh.write(content)
+def _file(path: str, content: str) -> tuple[str, bytes]:
+    return path, content.encode("utf-8", errors="replace")
 
 
-def build(records: Iterable[Record], model_findings: list, out_dir: str) -> dict:
-    """Write the forensic pages into `out_dir`. Return counts."""
+def build(records: Iterable[Record], model_findings: list, out_dir: str, counts: dict):
+    """Yield the forensic pages as (path, bytes) pairs. Nothing is written but the folders (mode 0700).
+
+    `counts` is filled in as the pages are made; it is complete when the iterator ends."""
     scanner = Scanner(os.urandom(32))
     conv_dir = os.path.join(out_dir, "c")
     os.makedirs(conv_dir, mode=0o700, exist_ok=True)
@@ -208,12 +208,12 @@ def build(records: Iterable[Record], model_findings: list, out_dir: str) -> dict
                 + '<h2>Conversation</h2><p class="mute">A match has a yellow mark. A long block shows its start '
                   "and the text around each match. Assistant thinking is not in the export pages.</p>"
                 + "".join(blocks))
-        _write(os.path.join(conv_dir, f"{page_id}.html"), _page(title, body, up="../"))
         pages += 1
+        yield _file(os.path.join(conv_dir, f"{page_id}.html"), _page(title, body, up="../"))
 
-    _write(os.path.join(out_dir, "index.html"), _index(findings, len(groups), labels, groups))
-    _write(os.path.join(out_dir, "connectors.html"), _connectors(calls))
-    return {"pages": pages, "findings": len(findings), "calls": len(calls)}
+    yield _file(os.path.join(out_dir, "index.html"), _index(findings, len(groups), labels, groups))
+    yield _file(os.path.join(out_dir, "connectors.html"), _connectors(calls))
+    counts.update(pages=pages, findings=len(findings), calls=len(calls))
 
 
 def _finding_rows(items: list[dict], show_rule: bool) -> list[list[str]]:

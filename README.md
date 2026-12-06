@@ -12,7 +12,8 @@ It writes a CISO dashboard with a risk score, an action plan and drill-downs.
 through [Ollama](https://ollama.com). The scan runs on a Docker network with
 no route to the internet. No other AI service sees the data.
 
-> **Status: version 0.1.0, private, not released.** No licence is chosen yet.
+> **Status: 1.0.0 in development; tag v0.1.0 = the Ollama release.**
+> Licence: Apache-2.0.
 > Read [What is tested](#what-is-tested) before you rely on a result.
 
 ## Contents
@@ -79,6 +80,7 @@ flowchart LR
 - Docker with Docker Compose, with 8 GB of memory for Docker (the default model uses about 5.6 GB).
 - `python3` 3.11 or later on the host, only for the one-command export flow and for runs without Docker.
 - No Python packages. The code uses the standard library only.
+- Optional: `pipx`, to install the `agen-scan` command from a clone.
 - On a Mac, Ollama in Docker runs on the CPU only, so the model step is slow.
   Use `--llm off` for a fast run: the rules find all secrets, IDs and cards.
 
@@ -104,6 +106,22 @@ mkdir -p input agen-scan-report
 # 3. Scan. The report goes to ./agen-scan-report/report.html
 docker compose run --rm scan --claude-export /input/export.zip
 ```
+
+### Install without Docker
+
+Install the `agen-scan` command from a clone:
+
+```sh
+pipx install .
+agen-scan scan --claude-export /path/to/export --llm off --out /path/to/report
+```
+
+Use `--llm off` until the local model replaces Ollama. The default still calls
+Ollama. This install is **not isolated**: the scan can use the network. Only
+the Docker path has no network, until the local model is released.
+
+To update a host install, run `git pull && pipx install --force .`. Without
+`--force`, `pipx` does nothing.
 
 Keep real data out of a synced or shared folder. Set `AGEN_SCAN_INPUT` and
 `AGEN_SCAN_REPORT` to use other folders than `./input` and `./agen-scan-report`:
@@ -291,6 +309,8 @@ A count driver grows with the logarithm of the count. Levels: 0 to 24 low, 25 to
 
 | Path | What it is |
 |---|---|
+| `pyproject.toml`, `LICENSE` | Package metadata (command `agen-scan`), Apache-2.0 licence |
+| `.github/workflows/test.yml` | CI: unit tests and the wheel check |
 | `agen-scan` | Shell wrapper: manifest to report in one command |
 | `docker-compose.yml`, `Dockerfile` | The sealed scan, the model download, the API fetch, `inspect` |
 | `agenscan/__main__.py` | Command line: `scan`, `inspect`, `fetch-export`, `fetch-claude` |
@@ -323,7 +343,9 @@ Rules for a change:
   blocks ZIP files, manifests, reports and the `input` folder. Keep real input
   and reports in a folder outside the repository (`AGEN_SCAN_INPUT`,
   `AGEN_SCAN_REPORT`).
-- **No third-party package** and no other AI service.
+- The core package uses the standard library only. numpy is allowed only in
+  the `model` extra and is imported only by `agenscan/classifier.py`. torch and
+  model2vec are allowed only in `training/`. Use no other AI service.
 - Text from an input is untrusted. Escape it. Do not add script to a report page.
 - A new reader must count what it skips and what it does not recognize.
 - Update this README with the change.
@@ -361,7 +383,7 @@ Run the tests: `python3 -m unittest discover -s tests -t .`
 
 ## Open decisions
 
-- **Licence and visibility.** The repository is private. No licence file yet (Apache 2.0 was proposed).
+- **Visibility.** The repository is private. The licence is Apache-2.0.
 - **Name and home.** `AgenScan` / `agen-scan` are working names.
 - **Fonts.** PP Neue Machina and PP Neue Montreal are licensed. They are not in
   the repository (`.gitignore`). Copy the four `.woff2` files into

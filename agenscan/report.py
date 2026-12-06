@@ -9,6 +9,8 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sys
+import tempfile
 from dataclasses import asdict
 from html import escape
 
@@ -153,6 +155,16 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return f'<div class="wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def _state_copy(row: dict, model: dict) -> str:
+    """The sentence for a category row that has no finding. It never says "None found" for an unchecked row."""
+    if row["state"] == "none_found":
+        return "None found."
+    if row["state"] == "sampled":
+        return (f"Checked {model['classified']} of {model['eligible']} conversations. "
+                "None found in that sample.")
+    return "Not scanned. The local model was off."
+
+
 def _sev(s: str) -> str:
     return f'<span class="sev {_e(s)}">{_e(s)}</span>'
 
@@ -179,8 +191,8 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "mcp_servers": result.mcp_servers, "tools": dict(result.tools.most_common(50)),
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
-        "findings": [asdict(f) for f in result.findings[:max_findings]],
-        "findings_omitted": max(0, len(result.findings) - max_findings),
+        "findings": [asdict(f) for f in result.findings],
+        "html_findings_omitted": max(0, len(result.findings) - max_findings),
     }
 
 
@@ -307,11 +319,16 @@ def to_html(doc: dict) -> str:
         f'<a href="#{_e(numbers[k][2])}">See the findings &rarr;</a></div>'
         for k, m in MODULES.items() if numbers[k][0])
     top_cat = max((v["findings"] for v in s["by_category"].values()), default=1)
-    cats = "".join(
-        f'<div class="catrow"><div class="row"><a href="#findings">{_e(CATEGORY_TITLES.get(k, k))}</a>'
-        f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users</span></div>'
-        f'<div class="bar"><i class="bg-{_e(v["worst"])}" style="width:{max(2, 100 * v["findings"] // top_cat)}%"></i></div>'
-        f"</div>" for k, v in s["by_category"].items()) or '<p class="mute">None found.</p>'
+    def cat_row(k: str, v: dict) -> str:
+        title = f'<a href="#findings">{_e(CATEGORY_TITLES.get(k, k))}</a>'
+        if v["state"] != "found":
+            return (f'<div class="catrow"><div class="row">{title}'
+                    f'<span class="mute">{_e(_state_copy(v, doc["model"]))}</span></div></div>')
+        return (f'<div class="catrow"><div class="row">{title}'
+                f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users</span></div>'
+                f'<div class="bar"><i class="bg-{_e(v["worst"])}" style="width:{max(2, 100 * v["findings"] // top_cat)}%"></i></div>'
+                f"</div>")
+    cats = "".join(cat_row(k, v) for k, v in s["by_category"].items())
     key_rows = [[_sev(v["severity"]), _e(rule_title(k)), _num(v["findings"]), _num(v["distinct_values"]), _e(v["users"]),
                  f'<a href="#rule-{_e(k)}">Open</a>'] for k, v in list(s["by_rule"].items())[:8]]
     top_users = [[_e(k), f'<span class="critical">{_e(v["critical"])}</span>', f'<span class="high">{_e(v["high"])}</span>',
@@ -327,7 +344,8 @@ def to_html(doc: dict) -> str:
     trend = f'<div class="months">{trend}</div>' if months else '<p class="mute">No dated findings.</p>'
 
     by_rule_rows: dict = {}
-    for f in doc["findings"]:
+    shown = len(doc["findings"]) - doc["html_findings_omitted"]  # the HTML shows the first ones; the JSON holds all
+    for f in doc["findings"][:shown]:
         by_rule_rows.setdefault(f["rule_id"], []).append(f)
     rules_html = ""
     for k, v in s["by_rule"].items():
@@ -382,8 +400,8 @@ def to_html(doc: dict) -> str:
                       "They are not counted.")
     limits_html = ('<div class="note"><b>The input has limits. The counts cover only what was read.</b><ul>'
                    + "".join(f"<li>{_e(w)}</li>" for w in limits) + "</ul></div>") if limits else ""
-    omitted = (f'<p class="mute">{_e(doc["findings_omitted"])} more findings are in findings.json.</p>'
-               if doc["findings_omitted"] else "")
+    omitted = (f'<p class="mute">{_e(doc["html_findings_omitted"])} more findings are in findings.json.</p>'
+               if doc["html_findings_omitted"] else "")
     model_note = ("The local model was off. Only the rules ran." if not doc["model"]["enabled"] else
                   f'Local model {_e(doc["model"]["model"])}: {_e(doc["coverage"]["model"])}. '
                   f'Invalid answers rejected: {_e(doc["model"]["invalid"])}. Errors: {_e(doc["model"]["errors"])}.')
@@ -499,23 +517,79 @@ def to_markdown(doc: dict) -> str:
              f"- Users: {t['users']}", f"- Conversations: {t['conversations']}", f"- Records scanned: {t['records']}",
              f"- Findings: {t['findings']} (critical {s['by_severity']['critical']}, high {s['by_severity']['high']})",
              f"- Coverage, rules: {doc['coverage']['rules']}", f"- Coverage, local model: {doc['coverage']['model']}",
-             "", "## Risk by category", "", "| Category | Worst | Findings | Users |", "|---|---|---|---|"]
+             "", "## Risk by category", "", "| Category | State | Worst | Conversations | Users |", "|---|---|---|---|---|"]
     for k, v in s["by_category"].items():
-        lines.append(f"| {CATEGORY_TITLES.get(k, k)} | {v['worst']} | {v['findings']} | {v['users']} |")
+        state = "Found" if v["state"] == "found" else _state_copy(v, doc["model"])
+        lines.append(f"| {CATEGORY_TITLES.get(k, k)} | {state} | {v['worst'] or '—'} | {v['conversations']} "
+                     f"| {v['users']} |")
     lines += ["", "## Remediation plan", "", "| When | Area | Action |", "|---|---|---|"]
     for a in doc["plan"]:
         lines.append(f"| {a['horizon']} | {a['category']} | {a['action']} |")
     return "\n".join(lines).replace("\r", "") + "\n"
 
 
-def write(doc: dict, out_dir: str) -> list[str]:
+def write_all(files, mode: int = 0o600, before_rename=None) -> list[str]:
+    """Write each file to a temp file in its own folder, then rename them all into place.
+
+    `files` is a dict, or any iterable of (full output path, bytes) pairs; pairs stream to temp files one by one.
+    `before_rename` runs when every temp file is written; it may raise.
+    Two outputs with one destination raise ValueError: for a dict or a list before any temp file is made,
+    for a stream when the second one arrives (the temp files made so far are removed).
+    On any exception (Ctrl-C included) every temp file is removed. An OSError names the file it concerns.
+    Atomic per file, not per set: a failure during the rename loop can leave the files already renamed."""
+    temps: dict[str, str] = {}
+    seen: set[str] = set()
+
+    def claim(path: str) -> None:
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            raise ValueError(f"duplicate output path {path}: two outputs would write the same file")
+        seen.add(key)
+
+    if isinstance(files, (dict, list, tuple)):  # known in advance: refuse before any temp file exists
+        files = list(files.items()) if isinstance(files, dict) else list(files)
+        for path, _ in files:
+            claim(path)
+        seen.clear()
+    try:
+        for path, data in files:
+            claim(path)
+            folder = os.path.dirname(path) or "."
+            try:
+                fd, tmp = tempfile.mkstemp(dir=folder, prefix=".agen-scan-", suffix=".tmp")
+            except OSError as exc:
+                raise OSError(exc.errno, exc.strerror, path) from exc
+            temps[path] = tmp
+            with os.fdopen(fd, "wb") as fh:
+                if os.name != "nt":
+                    os.fchmod(fh.fileno(), mode)
+                fh.write(data)
+        if before_rename is not None:
+            before_rename()
+        for path, tmp in temps.items():
+            try:
+                os.replace(tmp, path)
+            except OSError as exc:
+                raise OSError(exc.errno, exc.strerror, path) from exc
+            temps[path] = ""
+    finally:
+        for tmp in temps.values():
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError as exc:  # the original exception keeps going up
+                    print(f"warning: could not delete {tmp}: {exc.strerror or exc}. It holds report text: "
+                          "delete it by hand.", file=sys.stderr)
+    return list(temps)
+
+
+def files(doc: dict, out_dir: str) -> list[tuple[str, bytes]]:
+    """The report files as (path, bytes) pairs. Nothing is written."""
     os.makedirs(out_dir, exist_ok=True)
-    paths = []
-    for name, content in (("findings.json", json.dumps(doc, indent=2, ensure_ascii=False)),
-                          ("report.md", to_markdown(doc)), ("report.html", to_html(doc))):
-        path = os.path.join(out_dir, name)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        paths.append(path)
-    return paths
+    named = {"findings.json": json.dumps(doc, indent=2, ensure_ascii=False), "report.md": to_markdown(doc),
+             "report.html": to_html(doc)}
+    return [(os.path.join(out_dir, n), c.encode("utf-8")) for n, c in named.items()]
+
+
+def write(doc: dict, out_dir: str, before_rename=None) -> list[str]:
+    return write_all(files(doc, out_dir), before_rename=before_rename)

@@ -4,14 +4,20 @@ import json
 import os
 import tempfile
 import threading
+import random
+import tarfile
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from agenscan import report
 from agenscan.__main__ import main
-from agenscan.analyze import analyze, mcp_server_of, summarize
+from agenscan.analyze import RULE_CATEGORIES, analyze, mcp_server_of, summarize
+from agenscan.remediation import CATEGORY_TITLES
+from agenscan.rules import CATEGORIES
 from agenscan.llm import OllamaClassifier, OllamaError, validate
-from agenscan.readers import claude_export, device_bundle
+from agenscan.analyze import Finding
+from agenscan.readers import claude_api_dump, claude_export, device_bundle
 from agenscan.remediation import build_plan, rule_title
 from tests import fixtures as fx
 
@@ -200,8 +206,350 @@ class ReportTest(Base):
         html = report.to_html(doc)
         self.assertIn("None found.", html)
         doc = report.build(analyze(self.records()), {}, [], max_findings=1)
-        self.assertGreater(doc["findings_omitted"], 0)
+        self.assertGreater(doc["html_findings_omitted"], 0)
+        self.assertNotIn("findings_omitted", doc)
         self.assertIn("more findings are in findings.json", report.to_html(doc))
+
+
+class CategoryStateTest(Base):
+    def by_cat(self, **kw):
+        return summarize(analyze(self.records(), **kw))["by_category"]
+
+    def doc(self, result):
+        return report.build(result, {}, [])
+
+    def test_every_category_has_a_row(self):
+        result = analyze(self.records())
+        by_cat = summarize(result)["by_category"]
+        self.assertEqual(set(by_cat), set(CATEGORIES))
+        self.assertEqual(len(by_cat), 10)
+        doc = self.doc(result)
+        html, md = report.to_html(doc), report.to_markdown(doc)
+        for title in CATEGORY_TITLES.values():
+            self.assertIn(title.replace("&", "&amp;"), html)
+            self.assertIn(f"| {title} |", md)
+        self.assertIn("| Category | State | Worst | Conversations | Users |", md)
+
+    def test_rule_categories(self):
+        self.assertEqual(RULE_CATEGORIES, {"credentials", "personal_data", "financial_data", "source_code"})
+
+    def test_rules_only_run_marks_model_categories_not_scanned(self):
+        by_cat = self.by_cat()
+        row = by_cat["hr_data"]
+        self.assertEqual((row["state"], row["reason"], row["findings"]), ("not_scanned", "off", 0))
+        self.assertEqual(row["detectors"], {"model": "not_scanned"})
+        self.assertEqual(by_cat["credentials"]["state"], "found")
+        self.assertEqual(by_cat["credentials"]["detectors"], {"rule": "found"})
+        self.assertNotIn("model", by_cat["credentials"]["detectors"])
+        self.assertIsNone(by_cat["credentials"]["reason"])
+        html = report.to_html(self.doc(analyze(self.records())))
+        self.assertIn("Not scanned. The local model was off.", html)
+
+    def test_sampled_model_run_does_not_say_none_found(self):
+        result = analyze(self.records())
+        result.model.update(enabled=True, classified=300, eligible=900)
+        by_cat = summarize(result)["by_category"]
+        self.assertEqual(by_cat["hr_data"]["state"], "sampled")
+        self.assertEqual(by_cat["hr_data"]["detectors"], {"model": "sampled"})
+        doc = self.doc(result)
+        copy = "Checked 300 of 900 conversations. None found in that sample."
+        self.assertIn(copy, report.to_html(doc))
+        self.assertIn(copy, report.to_markdown(doc))
+        result.model.update(classified=900)
+        by_cat = summarize(result)["by_category"]
+        self.assertEqual((by_cat["hr_data"]["state"], by_cat["hr_data"]["reason"]), ("none_found", None))
+
+    def test_model_finding_makes_the_row_found(self):
+        MockOllama.replies = {"acquisition": json.dumps({"labels": ["strategy_mna"], "sensitivity": "high"})}
+        clf = OllamaClassifier(self.url, "qwen2.5:7b")
+        row = self.by_cat(classifier=clf)["strategy_mna"]
+        self.assertEqual((row["state"], row["detectors"]), ("found", {"model": "found"}))
+
+    def test_worst_is_null_for_empty_rows(self):
+        by_cat = self.by_cat()
+        empty = [k for k, v in by_cat.items() if v["findings"] == 0]
+        self.assertTrue(empty)
+        for k in empty:
+            self.assertIsNone(by_cat[k]["worst"])
+            self.assertEqual((by_cat[k]["users"], by_cat[k]["conversations"]), (0, 0))
+        self.assertIn("credentials", by_cat)
+        self.assertIsNotNone(by_cat["credentials"]["worst"])
+
+    def test_rows_without_scan_have_no_chip_and_sort_last(self):
+        by_cat = self.by_cat()
+        states = [v["state"] for v in by_cat.values()]
+        first_other = next(i for i, s in enumerate(states) if s != "found")
+        self.assertTrue(all(s != "found" for s in states[first_other:]))
+        tail = [k for k, v in by_cat.items() if v["state"] != "found"]
+        self.assertEqual(tail, [c for c in CATEGORIES if c in tail])
+        html = report.to_html(self.doc(analyze(self.records())))
+        row = html.split("HR data</a>")[1].split('<div class="catrow">')[0]
+        self.assertNotIn('class="sev', row)
+        self.assertNotIn('class="bar"', row)
+        md = report.to_markdown(self.doc(analyze(self.records())))
+        self.assertIn("| HR data | Not scanned. The local model was off. | — | 0 | 0 |", md)
+
+    def test_remediation_skips_empty_categories(self):
+        doc = self.doc(analyze(self.records()))
+        self.assertNotIn("HR data", {a["category"] for a in doc["plan"]})
+        plan = build_plan({"by_category": {"hr_data": {"findings": 0, "users": 0, "worst": None}}}, False)
+        self.assertEqual({a["category"] for a in plan}, {"General"})
+
+    def test_model_credentials_finding_makes_the_row_found(self):
+        result = analyze([])
+        result.findings.append(_finding(detector="model", rule_id="model:credentials", severity="medium",
+                                        mask="", value_hash=""))
+        row = summarize(result)["by_category"]["credentials"]
+        self.assertEqual(row["state"], "found")
+        self.assertEqual(row["detectors"]["model"], "found")
+        self.assertEqual(row["detectors"]["rule"], "none_found")
+
+    def test_empty_run_says_none_found_only_for_rules(self):
+        by_cat = summarize(analyze([]))["by_category"]
+        self.assertEqual(by_cat["credentials"]["state"], "none_found")
+        self.assertEqual(by_cat["personal_data"]["state"], "not_scanned")
+
+
+KEY = b"k" * 32
+
+
+def _finding(**kw):
+    base = dict(detector="rule", rule_id="aws_access_key", category="credentials", severity="critical",
+                source="claude_export", user="a@x.com", conversation_id="c1", role="user", mask="AKIA****",
+                value_hash="h1", timestamp="2026-10-01T00:00:00Z")
+    return Finding(**{**base, **kw})
+
+
+class ReaderCountTest(Base):
+    def test_readers_count_user_records(self):
+        tmp = self.tmp.name
+        # Claude export: 3 human and 2 assistant messages.
+        msgs = [{"uuid": f"m{i}", "sender": s, "text": f"hello {i}", "created_at": "2026-10-01T10:00:00Z"}
+                for i, s in enumerate(["human", "assistant", "human", "assistant", "human"])]
+        exp = os.path.join(tmp, "exp")
+        os.makedirs(exp)
+        with open(os.path.join(exp, "conversations.json"), "w") as fh:
+            json.dump([{"uuid": "c1", "name": "n", "account": {"uuid": "u1"}, "chat_messages": msgs}], fh)
+        _, stats = claude_export.read(exp)
+        self.assertEqual((stats.records, stats.user_records), (5, 3))
+        # API dump
+        dump = os.path.join(tmp, "dump")
+        os.makedirs(os.path.join(dump, "chats"))
+        with open(os.path.join(dump, "manifest.json"), "w") as fh:
+            json.dump({}, fh)
+        chat = {"id": "claude_chat_1", "user": {"email_address": "a@example.com"}, "chat_messages": [
+            {"role": r, "created_at": "2026-10-01T10:00:00Z", "content": [{"type": "text", "text": f"t{i}"}]}
+            for i, r in enumerate(["user", "assistant", "user", "assistant", "user"])]}
+        with open(os.path.join(dump, "chats", "c1.json"), "w") as fh:
+            json.dump(chat, fh)
+        _, stats = claude_api_dump.read(dump)
+        self.assertEqual((stats.records, stats.user_records), (5, 3))
+        # Device bundle: Claude Code transcript.
+        lines = [{"type": t, "sessionId": "s1", "timestamp": "2026-11-01T08:00:0%dZ" % i,
+                  "message": {"role": t, "content": f"text {i}"}}
+                 for i, t in enumerate(["user", "assistant", "user", "assistant", "user"])]
+        name = "agen-scan-h-dana-20261110T000000Z"
+        folder = os.path.join(tmp, "bundles")
+        os.makedirs(folder)
+        members = {"manifest.json": json.dumps({"host": "h", "user": "dana"}),
+                   "claude-code/projects/-r/s1.jsonl": "\n".join(json.dumps(x) for x in lines)}
+        with tarfile.open(os.path.join(folder, name + ".tar.gz"), "w:gz") as tf:
+            for rel, text in members.items():
+                data = text.encode()
+                info = tarfile.TarInfo(f"{name}/{rel}")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        _, stats = device_bundle.read(folder)
+        self.assertEqual((stats.records, stats.user_records), (5, 3))
+
+
+class OrderTest(Base):
+    def test_findings_order_is_total(self):
+        import agenscan.analyze as an
+        items = [_finding(source="a"), _finding(source="b"), _finding(role="tool_call"), _finding(role="user"),
+                 _finding(value_hash="h0"), _finding(value_hash="h2")]
+        expected = None
+        for seed in range(5):
+            shuffled = items[:]
+            random.Random(seed).shuffle(shuffled)
+            ordered = sorted(shuffled, key=an.finding_sort_key)
+            keys = [(f.source, f.role, f.value_hash) for f in ordered]
+            expected = expected or keys
+            self.assertEqual(keys, expected)
+
+    def test_same_input_gives_identical_findings_and_summary(self):
+        def run():
+            r = analyze(self.records(), hash_key=KEY)
+            return json.dumps([f.__dict__ for f in r.findings], sort_keys=True), json.dumps(summarize(r), sort_keys=True,
+                                                                                         default=list)
+        self.assertEqual(run(), run())
+
+    def test_hash_key_is_random_by_default(self):
+        a, b = analyze(self.records()), analyze(self.records())
+        self.assertNotEqual({f.value_hash for f in a.findings if f.value_hash},
+                            {f.value_hash for f in b.findings if f.value_hash})
+        self.assertEqual([(f.rule_id, f.mask) for f in a.findings if f.rule_id == "aws_access_key"],
+                         [(f.rule_id, f.mask) for f in b.findings if f.rule_id == "aws_access_key"])
+
+
+class WriteTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.out = os.path.join(self.tmp.name, "report")
+
+    def scan(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["scan", "--claude-export", fx.claude_export(self.tmp.name), "--llm", "off",
+                         "--out", self.out, *extra])
+        return code, err.getvalue()
+
+    def test_findings_json_holds_all_findings(self):
+        findings = [_finding(conversation_id=f"c{i}", value_hash=f"h{i}") for i in range(3500)]
+        result = analyze(self.records(), hash_key=KEY)
+        result.findings = findings
+        doc = report.build(result, {}, [])
+        self.assertEqual(len(doc["findings"]), 3500)
+        self.assertEqual(doc["html_findings_omitted"], 500)
+        self.assertEqual(len(json.loads(json.dumps(doc))["findings"]), 3500)
+        self.assertIn("500 more findings are in findings.json", report.to_html(doc))
+
+    def test_interrupt_leaves_no_report(self):
+        def boom(*a, **k):
+            self.assertTrue(any(n.endswith(".tmp") for n in os.listdir(self.out)))
+            raise KeyboardInterrupt
+        with mock.patch("agenscan.report.os.replace", boom):
+            code, err = self.scan()
+        self.assertEqual(code, 130)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def scan_forensic(self, patch_target, **kw):
+        with mock.patch(patch_target, **kw):
+            return self.scan("--forensic")
+
+    def tree(self):
+        return [os.path.join(d, n) for d, _, ns in os.walk(self.out) for n in ns]
+
+    def test_interrupt_with_forensic_leaves_nothing(self):
+        def boom(*a, **k):
+            names = [os.path.basename(p) for p in self.tree()]
+            self.assertTrue(len(names) > 3 and all(n.endswith(".tmp") for n in names), names)
+            raise KeyboardInterrupt
+        code, err = self.scan_forensic("agenscan.report.os.replace", new=boom)
+        self.assertEqual(code, 130)
+        self.assertEqual(self.tree(), [])
+
+    def test_before_rename_failure_renames_nothing(self):
+        class Tripped(Exception):
+            pass
+        real, seen = report.write_all, []
+
+        def stop():
+            names = [os.path.relpath(p, self.out) for p in self.tree()]
+            seen.append(names)
+            raise Tripped
+
+        with mock.patch("agenscan.__main__.report.write_all",
+                        side_effect=lambda pairs, **k: real(pairs, before_rename=stop)):
+            with self.assertRaises(Tripped):
+                self.scan("--forensic")
+        self.assertEqual(len(seen), 1)  # stop ran once
+        names = seen[0]
+        self.assertTrue(all(n.endswith(".tmp") for n in names), names)  # nothing renamed yet
+        self.assertEqual(sum(1 for n in names if os.sep not in n), 3)   # the report temps
+        self.assertGreater(sum(1 for n in names if n.startswith("forensic")), 2)  # the forensic temps
+        self.assertEqual(self.tree(), [])
+
+    def test_wrote_lines_with_a_trailing_slash(self):
+        self.out += os.sep
+        code, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.count("wrote "), 3)
+
+    def test_interrupt_in_the_rename_loop_does_not_claim_no_report(self):
+        real, calls = os.replace, []
+
+        def second_boom(a, b):
+            calls.append(b)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            real(a, b)
+        code, err = self.scan_forensic("agenscan.report.os.replace", new=second_boom)
+        self.assertEqual(code, 130)
+        self.assertNotIn("no report was written", err)
+        self.assertIn("not complete", err)
+        self.assertEqual([p for p in self.tree() if p.endswith(".tmp")], [])
+
+    def test_leftover_tmp_does_not_block_next_scan(self):
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, ".agen-scan-stray.tmp"), "w") as fh:
+            fh.write("x")
+        code, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertIn("report.html", os.listdir(self.out))
+
+    def test_unwritable_report_exits_2(self):
+        with mock.patch("agenscan.report.os.replace", side_effect=PermissionError(13, "Permission denied")):
+            code, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn(f"error: cannot write {os.path.join(self.out, 'findings.json')}: Permission denied", err)
+        self.assertNotIn("--model off", err)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_duplicate_output_path_is_refused_before_a_temp_file(self):
+        os.makedirs(self.out)
+        path = os.path.join(self.out, "page.html")
+        made = []
+        real = tempfile.mkstemp
+
+        def counting(*a, **k):
+            made.append(1)
+            return real(*a, **k)
+        with mock.patch("agenscan.report.tempfile.mkstemp", side_effect=counting):
+            with self.assertRaisesRegex(ValueError, "duplicate output path"):
+                report.write_all({path: b"one", os.path.join(self.out, ".", "page.html"): b"two"})
+        self.assertEqual(made, [])
+        self.assertEqual(os.listdir(self.out), [])
+        pairs = iter([(path, b"one"), (path, b"two")])  # a stream: the second pair is refused, the first temp goes
+        with self.assertRaisesRegex(ValueError, "duplicate output path"):
+            report.write_all(pairs)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_temp_file_that_cannot_be_deleted_is_named(self):
+        os.makedirs(self.out)
+        path = os.path.join(self.out, "report.html")
+
+        class Tripped(Exception):
+            pass
+
+        def stop():
+            raise Tripped
+        err = io.StringIO()
+        with mock.patch("agenscan.report.os.remove", side_effect=PermissionError(13, "Permission denied")), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(Tripped):
+                report.write_all({path: b"x"}, before_rename=stop)
+        tmp = [n for n in os.listdir(self.out) if n.endswith(".tmp")]
+        self.assertEqual(len(tmp), 1)
+        self.assertIn(f"warning: could not delete {os.path.join(self.out, tmp[0])}: Permission denied. "
+                      "It holds report text: delete it by hand.", err.getvalue())
+
+    def test_duplicate_output_path_exits_2(self):
+        with mock.patch("agenscan.__main__.report.write_all",
+                        side_effect=ValueError("duplicate output path x: two outputs would write the same file")):
+            code, err = self.scan()
+        self.assertEqual(code, 2)
+        self.assertIn("error: duplicate output path x", err)
+        self.assertNotIn("Traceback", err)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_reports_are_written_0600(self):
+        code, err = self.scan("--forensic")
+        self.assertEqual(code, 0, err)
+        for name in ("findings.json", "report.md", "report.html"):
+            self.assertEqual(os.stat(os.path.join(self.out, name)).st_mode & 0o777, 0o600, name)
+        self.assertEqual(os.stat(os.path.join(self.out, "forensic", "index.html")).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.join(self.out, "forensic")).st_mode & 0o777, 0o700)
 
 
 class CliTest(Base):

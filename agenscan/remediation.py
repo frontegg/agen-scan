@@ -74,6 +74,8 @@ def build_plan(summary: dict, has_mcp: bool) -> list[dict]:
     plan = []
     order = {NOW: 0, MONTH: 1, QUARTER: 2}
     for category, stats in summary["by_category"].items():
+        if not stats["findings"]:
+            continue
         for horizon, action in PLAYBOOK.get(category, []):
             plan.append({"horizon": horizon, "category": CATEGORY_TITLES.get(category, category),
                          "module": module_names(CATEGORY_MODULES.get(category, ())),

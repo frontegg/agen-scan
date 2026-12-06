@@ -42,6 +42,7 @@ class ReadStats:
 
     files_read: int = 0
     records: int = 0
+    user_records: int = 0  # records with the role `user`
     conversations: int = 0
     skipped: Counter = field(default_factory=Counter)
     unrecognized: Counter = field(default_factory=Counter)
@@ -51,6 +52,7 @@ class ReadStats:
         return {
             "files_read": self.files_read,
             "records": self.records,
+            "user_records": self.user_records,
             "conversations": self.conversations,
             "skipped": dict(self.skipped),
             "unrecognized": dict(self.unrecognized),
@@ -60,6 +62,7 @@ class ReadStats:
     def merge(self, other: "ReadStats") -> None:
         self.files_read += other.files_read
         self.records += other.records
+        self.user_records += other.user_records
         self.conversations += other.conversations
         self.skipped.update(other.skipped)
         self.unrecognized.update(other.unrecognized)

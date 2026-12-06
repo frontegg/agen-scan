@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agenscan"
+dynamic = ["version"]
+description = "Local risk assessment of an organization's AI assistant usage."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+agen-scan = "agenscan.__main__:main"
+
+[tool.setuptools]
+packages = ["agenscan", "agenscan.readers"]
+
+[tool.setuptools.dynamic]
+version = {attr = "agenscan.__version__"}
+
+# The licensed *.woff2 fonts never go into the wheel.
+[tool.setuptools.package-data]
+agenscan = ["brand/logo.svg", "brand/README.md"]

@@ -6,7 +6,7 @@ import unittest
 
 from agenscan import forensic, report
 from agenscan.__main__ import main
-from agenscan.analyze import analyze, connector_of, short_tool, urls_in
+from agenscan.analyze import analyze, connector_of, file_id, short_tool, urls_in
 from agenscan.records import ASSISTANT, TOOL_CALL, TOOL_RESULT, USER, Record
 from tests import fixtures as fx
 
@@ -43,7 +43,23 @@ class ForensicTest(unittest.TestCase):
 
     def build(self):
         recs = _records()
-        return forensic.build(recs, analyze(iter(recs)).findings, self.out)
+        counts: dict = {}
+        report.write_all(forensic.build(recs, analyze(iter(recs)).findings, self.out, counts))
+        return counts
+
+    def test_file_ids_do_not_collide(self):
+        self.assertEqual(file_id("claude_export", "c-1"), "claude_export-c-1")  # a clean id stays as it is
+        self.assertNotEqual(file_id("claude_export", "a/b"), file_id("claude_export", "a_b"))
+        self.assertRegex(file_id("claude_export", "a/b"), r"^claude_export-a_b-[0-9a-f]{8}$")
+        long_a, long_b = "x" * 200 + "a", "x" * 200 + "b"
+        self.assertNotEqual(file_id("claude_export", long_a), file_id("claude_export", long_b))
+        self.assertLessEqual(len(file_id("claude_export", long_a)), 129)
+        # a clean id that looks like a changed one gets its own suffix
+        changed = file_id("claude_export", "a/b")
+        look_alike = changed[len("claude_export-"):]
+        self.assertNotEqual(file_id("claude_export", look_alike), changed)
+        uuid = "0b4e7c2a-9f1d-4e3b-8a6c-1d2e3f4a5b6c"
+        self.assertEqual(file_id("claude_export", uuid), "claude_export-" + uuid)
 
     def test_a_finding_links_to_the_record_with_the_match_marked(self):
         counts = self.build()

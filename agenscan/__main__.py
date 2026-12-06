@@ -7,7 +7,7 @@ import os
 import re
 import sys
 
-from . import __version__, claude_api, export_fetch, forensic, report, shape
+from . import __version__, forensic, report, shape
 from .analyze import analyze
 from .llm import OllamaClassifier, OllamaError
 from .records import InputError, ReadStats
@@ -51,18 +51,20 @@ def _parser() -> argparse.ArgumentParser:
     f.add_argument("--since-days", type=int, help="only chats and sessions created in the last N days")
     f.add_argument("--max-chats", type=int, help="stop after N chats")
     f.add_argument("--no-sessions", action="store_true", help="skip Claude Code and Cowork session transcripts")
-    f.add_argument("--base-url", default=os.environ.get("AGEN_SCAN_API_BASE", claude_api.DEFAULT_BASE),
-                   help=argparse.SUPPRESS)
+    f.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
     return p
 
 
 def _fetch(args) -> int:
+    from . import claude_api  # loaded only for this command
+
     key = os.environ.get(claude_api.KEY_ENV, "").strip()
     if not key:
         print(f"error: set {claude_api.KEY_ENV}. The key is read from the environment only.", file=sys.stderr)
         return 2
     try:
-        client = claude_api.Client(key, args.base_url)
+        base_url = args.base_url or os.environ.get("AGEN_SCAN_API_BASE") or claude_api.DEFAULT_BASE
+        client = claude_api.Client(key, base_url)
         manifest = claude_api.fetch(client, args.out, args.since_days, args.max_chats, not args.no_sessions,
                                     log=lambda m: print(m, file=sys.stderr))
     except (claude_api.ApiError, ValueError) as exc:
@@ -131,11 +133,24 @@ def _scan(args) -> int:
         records = list(records)          # the forensic pages read the records a second time
     result = analyze(iter(records), classifier, args.llm_max, args.pseudonymize_users, progress)
     doc = report.build(result, read_stats, inputs, forensic=args.forensic)
-    for path in report.write(doc, args.out):
+    counts: dict = {}
+    lab = os.path.join(args.out, "forensic")
+    report_pairs = report.files(doc, args.out)
+    pairs = report_pairs
+    try:
+        if args.forensic:
+            pairs = itertools.chain(pairs, forensic.build(records, result.findings, lab, counts))
+        # One barrier for every file: no rename until all temp files exist. PR 8 passes the egress check here.
+        report.write_all(pairs, before_rename=None)
+    except OSError as exc:
+        print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:  # two outputs with one destination: nothing was renamed
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for path, _ in report_pairs:
         print(f"wrote {path}", file=sys.stderr)
     if args.forensic:
-        lab = os.path.join(args.out, "forensic")
-        counts = forensic.build(records, result.findings, lab)
         print(f"wrote {lab}/index.html: {counts['pages']} conversation pages, {counts['findings']} matches, "
               f"{counts['calls']} tool calls. These pages hold prompt text and secrets.", file=sys.stderr)
     sev = doc["summary"]["by_severity"]
@@ -147,7 +162,11 @@ def _scan(args) -> int:
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "scan":
-        return _scan(args)
+        try:
+            return _scan(args)
+        except KeyboardInterrupt:
+            print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
+            return 130
     if args.command == "inspect":
         try:
             print(shape.describe(args.path))
@@ -156,6 +175,7 @@ def main(argv=None) -> int:
             return 2
         return 0
     if args.command == "fetch-export":
+        from . import export_fetch  # loaded only for this command
         try:
             result = export_fetch.fetch(args.manifest, args.out, log=lambda m: print(m, file=sys.stderr),
                                         browser=not args.no_browser, downloads_dir=args.downloads_dir,

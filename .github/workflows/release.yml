@@ -1,0 +1,110 @@
+name: release
+
+# Runs only from main: gh workflow run release.yml --ref main -f sha=<commit> -f draft=v1.0.0 -f index=... -f stage=...
+# Both environments (testpypi, pypi) allow only main. One run uploads one wheel.
+# The verify job accepts a sha on main, or the head of an open PR into main that a person (not a bot, not the
+# PR author) approved at that commit, with no open request for changes (the release PR before its merge).
+# Any other sha fails.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to check (on main, or the head of the open, approved release PR into main)
+        required: true
+        type: string
+      draft:
+        description: Tag of the draft release that holds the wheels (for example v1.0.0)
+        required: true
+        type: string
+      index:
+        description: Where to publish
+        required: true
+        type: choice
+        options: [testpypi, pypi]
+      stage:
+        description: Which wheel to publish
+        required: true
+        type: choice
+        options: [model, core]
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Check the sha input
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "sha must be 40 lowercase hex characters" >&2
+            exit 1
+          fi
+      # The verifier comes from the workflow ref (main), never from the code it checks.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # fetch-depth 0 also fetches origin/main, for the check below; the token is not kept.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.sha }}
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Check that the sha is on main, or the head of an approved release PR
+        env:
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/check_release_sha.py --sha "$SHA" --src src --repo "$GITHUB_REPOSITORY"
+      - name: Download the wheels from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+        run: gh release download "$DRAFT" -p '*.whl' -D wheels --repo "$GITHUB_REPOSITORY"
+      - name: Check the wheels
+        env:
+          STAGE: ${{ inputs.stage }}
+          INDEX: ${{ inputs.index }}
+        run: python .github/scripts/verify_release.py --repo src --wheels wheels --stage "$STAGE" --index "$INDEX" --out out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-wheel
+          path: out
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    # The environments allow only main too; this guard keeps a run from another ref out of them.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.index }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-wheel
+          path: release
+      - name: Check the SHA-256 again
+        working-directory: release
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test "$(ls dist | wc -l)" = 1
+      - name: Upload to TestPyPI
+        if: ${{ inputs.index == 'testpypi' }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: release/dist
+      - name: Upload to PyPI
+        if: ${{ inputs.index == 'pypi' }}
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/dist
