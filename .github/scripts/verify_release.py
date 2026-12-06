@@ -57,8 +57,15 @@ def _assigns(tree, name):
         for t in (n.targets if isinstance(n, ast.Assign) else [n.target])) for n in tree.body)
 
 
+FINAL_VERSION = re.compile(r"\d+(\.\d+)*")  # a release segment only: no a/b/rc, .dev or .post part
+
+
 def read_constants(repo: Path) -> dict:
-    """{"version", "PINNED_MANIFEST" (None or (version, sha256)), "model_version" (or None)}."""
+    """{"version", "PINNED_MANIFEST" (None or (version, sha256)), "pin_in_code", "model_version" (or None)}.
+
+    A model release is one whose pin has a final version ("1.0.0"). A pre-release pin ("1.0.0rc1", the rc1
+    candidate that main keeps for the evaluation tools) makes "PINNED_MANIFEST" None: core-only checks, no model
+    extra, no model stage, no download of agenscan-model. "pin_in_code" keeps the pin as written."""
     repo = Path(repo)
     classifier = repo / "agenscan" / "classifier.py"
     model_init = repo / "packaging" / "agenscan-model" / "agenscan_model" / "__init__.py"
@@ -70,9 +77,13 @@ def read_constants(repo: Path) -> dict:
                     and all(isinstance(x, str) for x in pinned)):
                 raise ValueError("PINNED_MANIFEST must be None or (version, sha256)")
             pinned = tuple(pinned)
+    in_code = pinned
+    if pinned is not None and not FINAL_VERSION.fullmatch(pinned[0]):
+        pinned = None
     return {
         "version": _literal(repo / "agenscan" / "__init__.py", "__version__"),
         "PINNED_MANIFEST": pinned,
+        "pin_in_code": in_code,
         "model_version": _literal(model_init, "__version__") if model_init.is_file() else None,
     }
 
@@ -337,7 +348,8 @@ def main(argv=None) -> int:
     if len(core) > 1 or len(model) > 1:
         problems.append(f"more than one wheel of a kind in the draft: {[w.name for w in wheels]}")
     if pinned is None:
-        print("variant: core only")
+        pre = consts.get("pin_in_code")
+        print("variant: core only" + (f" (the pin {pre[0]} is a pre-release)" if pre else ""))
         if args.stage == "model":
             problems.append("stage=model, but this release is core only")
         if model:

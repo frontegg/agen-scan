@@ -7,7 +7,8 @@ Yes when either is true:
       (the release PR before its merge: the TestPyPI rehearsal and the model publish).
       main has no branch protection, so the PR review decision is always null: the reviews decide. Per author, the
       latest review that is APPROVED or CHANGES_REQUESTED counts. Accepted only when one of those is APPROVED,
-      on commit `sha`, by an author that is not a Bot and not the PR author, and none is CHANGES_REQUESTED.
+      on commit `sha`, by an author that is not a Bot, not the PR author and can push to the repository, and
+      none is CHANGES_REQUESTED. A PR with more than 100 reviews is refused: only the last 100 are read.
 Else exit 1 with a message that names both options. A failed query fails closed.
 (b) needs GH_TOKEN with `pull-requests: read` in the environment of this step only.
 """
@@ -22,7 +23,10 @@ query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, baseRefName: "main", first: 50, after: $after) {
       nodes {
         number headRefOid baseRefName author { login }
-        reviews(last: 100) { nodes { state submittedAt author { __typename login } commit { oid } } }
+        reviews(last: 100) {
+          totalCount
+          nodes { state submittedAt authorCanPushToRepository author { __typename login } commit { oid } }
+        }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -40,7 +44,8 @@ def on_main(sha: str, src: str, run) -> bool:
 
 
 def approved_at(pr: dict, sha: str) -> bool:
-    """A person other than the PR author approved commit `sha`, and no reviewer's latest verdict asks for changes."""
+    """A person with push access, other than the PR author, approved commit `sha`, and no reviewer's latest
+    verdict asks for changes."""
     latest = {}
     for r in (pr.get("reviews") or {}).get("nodes") or []:
         login = (r.get("author") or {}).get("login")
@@ -53,6 +58,7 @@ def approved_at(pr: dict, sha: str) -> bool:
     pr_author = (pr.get("author") or {}).get("login")
     return any(r["state"] == "APPROVED" and (r.get("commit") or {}).get("oid") == sha
                and r["author"].get("__typename") != "Bot" and r["author"]["login"] != pr_author
+               and r.get("authorCanPushToRepository") is True
                for r in latest.values())
 
 
@@ -73,7 +79,13 @@ def approved_pr(sha: str, repo: str, run):
         except (ValueError, KeyError, TypeError):
             raise RuntimeError("the pull request query gave an answer of an unknown shape") from None
         for pr in prs["nodes"]:
-            if pr.get("headRefOid") == sha and pr.get("baseRefName") == "main" and approved_at(pr, sha):
+            if pr.get("headRefOid") != sha or pr.get("baseRefName") != "main":
+                continue
+            total = (pr.get("reviews") or {}).get("totalCount")
+            if not isinstance(total, int) or total > 100:
+                raise RuntimeError(f"pull request #{pr.get('number')} has more than 100 reviews ({total}). The check "
+                                   "reads the last 100 only, so it does not accept this PR")
+            if approved_at(pr, sha):
                 return pr["number"]
         if not prs["pageInfo"]["hasNextPage"]:
             return None

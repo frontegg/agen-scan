@@ -63,11 +63,11 @@ def git(repo, *args):
 class Fixture:
     """A temp git repo at 'sha' plus builders for matching wheels."""
 
-    def __init__(self, tmp, with_model=True):
+    def __init__(self, tmp, with_model=True, model_version="1.0.0"):
         self.tmp = Path(tmp)
         self.repo = self.tmp / "repo"
         self.version = "1.0.0"
-        self.model_version = "1.0.0"
+        self.model_version = model_version
         self.with_model = with_model
         self.core_sources = {
             "agenscan/__init__.py": f'__version__ = "{self.version}"\n'.encode(),
@@ -103,7 +103,7 @@ class Fixture:
         d = f"agenscan-{self.version}.dist-info"
         requires = ('Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
                     f'Requires-Dist: agenscan-model=={self.model_version}; extra == "model"\n'
-                    if self.with_model else "")
+                    if self.consts["PINNED_MANIFEST"] else "")
         files.update({
             f"{d}/METADATA": (f"Metadata-Version: 2.4\nName: agenscan\nVersion: {self.version}\n"
                               + requires).encode(),
@@ -215,6 +215,8 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertIn('"merge-base", "--is-ancestor"', script)   # path (a): on main
         self.assertIn("refs/remotes/origin/main", script)
         self.assertIn("reviews(last: 100)", script)              # path (b): an approved open PR into main
+        self.assertIn("authorCanPushToRepository", script)
+        self.assertIn("totalCount", script)
         self.assertNotIn("reviewDecision", script)               # null without branch protection
         self.assertIn('baseRefName: "main"', script)
         self.assertIn("states: OPEN", script)
@@ -290,14 +292,17 @@ SHA = "a" * 40
 OTHER = "b" * 40
 
 
-def review(state="APPROVED", login="lee", oid=SHA, at="2026-12-06T10:00:00Z", kind="User"):
-    return {"state": state, "submittedAt": at, "author": {"__typename": kind, "login": login}, "commit": {"oid": oid}}
+def review(state="APPROVED", login="lee", oid=SHA, at="2026-12-06T10:00:00Z", kind="User", can_push=True):
+    return {"state": state, "submittedAt": at, "author": {"__typename": kind, "login": login}, "commit": {"oid": oid},
+            "authorCanPushToRepository": can_push}
 
 
-def pr(head=SHA, base="main", reviews=None, number=7, author="dana"):
+def pr(head=SHA, base="main", reviews=None, number=7, author="dana", total=None):
     """An open PR as the query gives it. reviewDecision is null: main has no branch protection."""
+    nodes = [review()] if reviews is None else reviews
     return {"number": number, "headRefOid": head, "baseRefName": base, "reviewDecision": None,
-            "author": {"login": author}, "reviews": {"nodes": [review()] if reviews is None else reviews}}
+            "author": {"login": author},
+            "reviews": {"totalCount": len(nodes) if total is None else total, "nodes": nodes}}
 
 
 class ReleaseShaTests(unittest.TestCase):
@@ -355,6 +360,7 @@ class ReleaseShaTests(unittest.TestCase):
                 review(at="2026-12-06T10:00:00Z"), review("CHANGES_REQUESTED", login="kim", at="2026-12-06T11:00:00Z")])],
             "approval, then changes requested by the same reviewer": [pr(reviews=[
                 review(at="2026-12-06T10:00:00Z"), review("CHANGES_REQUESTED", at="2026-12-06T11:00:00Z")])],
+            "approval by a reviewer who cannot push": [pr(reviews=[review(can_push=False)])],
             "PR into another base": [pr(base="release")],
             "unknown sha": [pr(head=OTHER)],
             "no open PR": [],
@@ -365,6 +371,11 @@ class ReleaseShaTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("is not on main", err)
                 self.assertIn("approved", err)
+
+    def test_more_than_100_reviews_is_refused(self):
+        code, err = self.run_check(1, [([pr(total=101)], False)])
+        self.assertEqual(code, 1)
+        self.assertIn("more than 100 reviews", err)
 
     def test_a_failed_query_is_refused(self):
         def run(cmd, **kw):
@@ -393,6 +404,20 @@ class ConstantsTests(unittest.TestCase):
             self.assertEqual(consts["version"], "2.3.4")
             self.assertEqual(tuple(consts["PINNED_MANIFEST"]), ("1.2.3", "abcd"))
             self.assertEqual(consts["model_version"], "1.2.3")
+
+    def test_a_pre_release_pin_is_core_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "agenscan").mkdir()
+            (repo / "agenscan/__init__.py").write_text('__version__ = "1.0.0"\n')
+            (repo / "packaging/agenscan-model/agenscan_model").mkdir(parents=True)
+            for pin, final in (("1.0.0rc1", False), ("1.0.0.dev0", False), ("1.0.0a2", False), ("1.0.0b1", False),
+                               ("1.0.0", True), ("1.0.1", True)):
+                with self.subTest(pin):
+                    (repo / "agenscan/classifier.py").write_text(f'PINNED_MANIFEST = ("{pin}", "ab")\n')
+                    consts = load_script().read_constants(repo)
+                    self.assertEqual(consts["PINNED_MANIFEST"], (pin, "ab") if final else None)
+                    self.assertEqual(consts["pin_in_code"], (pin, "ab"))
 
     def test_core_only_when_classifier_or_model_package_is_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -603,6 +628,30 @@ class MainTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         code, _ = self.run_main(fx, [fx.core_wheel()], "core")
         self.assertEqual(code, 0)
+
+    def test_rc_pin_runs_the_core_only_checks(self):
+        fx = Fixture(self.tmp / "rc", model_version="1.0.0rc1")
+        whl = fx.core_wheel()
+        d = "agenscan-1.0.0.dist-info/METADATA"
+        self.assertNotIn(b"agenscan-model", fx.core_files()[d])   # no model extra
+        self.assertEqual(self.mod.check_core_wheel(whl, fx.repo, fx.consts), [])
+        self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
+        code, out = self.run_main(fx, [whl], "core")
+        self.assertEqual(code, 0)
+        code, _ = self.run_main(fx, [whl], "model")
+        self.assertNotEqual(code, 0)                               # no model stage
+        with_extra = fx.core_files()[d] + (b'Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
+                                           b'Requires-Dist: agenscan-model==1.0.0rc1; extra == "model"\n')
+        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: with_extra}), fx.repo, fx.consts))
+
+    def test_final_pin_still_needs_the_model_checks(self):
+        fx = Fixture(self.tmp / "final")
+        self.assertEqual(fx.consts["PINNED_MANIFEST"][0], "1.0.0")
+        d = "agenscan-1.0.0.dist-info/METADATA"
+        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
+        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))
+        code, _ = self.run_main(fx, [fx.core_wheel()], "model")
+        self.assertNotEqual(code, 0)                               # stage model needs the model wheel
 
     def test_core_hotfix_checks_the_published_model_wheel(self):
         fx = Fixture(self.tmp / "d")
