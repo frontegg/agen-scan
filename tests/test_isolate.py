@@ -95,3 +95,45 @@ class IsolateTest(unittest.TestCase):
         self.assertEqual(code, 130)
         self.assertEqual(err, "interrupted: the report is not complete. Run the scan again.\n")
         self.assertEqual(run.call_count, 1)
+
+
+@unittest.skipUnless(os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1", "set AGEN_SCAN_ISOLATE_SMOKE=1 to run")
+class RealIsolationTest(unittest.TestCase):
+    """The real tool, no mocks. CI sets the variable on Linux and macOS."""
+
+    def setUp(self):
+        import socket
+        import subprocess
+        import tempfile
+        from tests import fixtures as fx
+        self.subprocess = subprocess
+        self.prefix = cli._isolation_prefix()
+        if self.prefix is None:
+            self.skipTest(f"no isolation tool on {sys.platform}")
+        probe = subprocess.run([*self.prefix, sys.executable, "-c", "pass"], capture_output=True, text=True)
+        if probe.returncode != 0:  # for example, user namespaces are off on this runner
+            self.skipTest(f"{self.prefix[0]} does not work here: {probe.stderr.strip()[:200]}")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = self._tmp.name
+        self.export = fx.claude_export(self.tmp)
+        self.server = socket.socket()
+        self.addCleanup(self.server.close)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+
+    def test_scan_runs_isolated(self):
+        out = os.path.join(self.tmp, "report")
+        env = {k: v for k, v in os.environ.items() if k != cli.ISOLATED_ENV}
+        r = self.subprocess.run([sys.executable, "-m", "agenscan", "scan", "--isolate", "--model", "off",
+                                 "--claude-export", self.export, "--out", out],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(out, "report.html")))
+
+    def test_loopback_connect_fails(self):
+        port = self.server.getsockname()[1]
+        code = ("import socket,sys\ns=socket.socket()\ns.settimeout(5)\n"
+                f"try: s.connect(('127.0.0.1',{port}))\nexcept OSError: sys.exit(0)\nsys.exit(1)\n")
+        r = self.subprocess.run([*self.prefix, sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, "the connect to a host listener worked under isolation")
