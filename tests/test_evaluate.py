@@ -86,7 +86,7 @@ class World:
                     "source": "claude_export", "conversation_id": cid,
                     "text_sha256": labels.text_sha256(self.convs[cid]), "labels": list(label_list),
                     "reviewed": True, "kinds": list(kinds), "found_by": [], "split": split,
-                    "provenance": {k: drawn_by for k in kinds if k.startswith("flagged:")}}
+                    "provenance": {k: [drawn_by] for k in kinds if k.startswith("flagged:")}}
         return ids
 
     def write(self) -> "World":
@@ -356,7 +356,7 @@ class GateTest(_ModelCase):
         self.ok(w.write().queue(out=queue))
         items = [json.loads(line) for line in Path(queue).read_text().splitlines()]
         self.assertEqual(len(items), 25)
-        this_model = {"flagged:hr_data@0.59": model_id(w.model_dir)}
+        this_model = {"flagged:hr_data@0.59": [model_id(w.model_dir)]}
         self.assertEqual([i["provenance"] for i in items], [this_model] * 25)
         self.assertEqual(label_cli.run(items, w.labels, input=io.StringIO(""), output=io.StringIO()), 0)
         kept = [r for r in labels.load(w.labels).values() if "flagged:hr_data@0.59" in r["kinds"]]

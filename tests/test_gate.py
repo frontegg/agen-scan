@@ -14,7 +14,7 @@ MODEL = {"weights_sha256": "a" * 64, "chunk": {"tokens": 512, "max_chunks": 8, "
 def _gate_rows(items, label="hr_data", model=MODEL):
     """(score, gold, kinds) -> the per-label rows of `evaluate gate`; flagged kinds were drawn by `model`."""
     return [{"label": label, "score": s, "gold": g, "kinds": list(k),
-             "provenance": {kind: model for kind in k if kind.startswith("flagged:")}} for s, g, k in items]
+             "provenance": {kind: [model] for kind in k if kind.startswith("flagged:")}} for s, g, k in items]
 
 
 class TuneTest(unittest.TestCase):
@@ -83,6 +83,10 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(gate.precision(rows, 0.41, MODEL), (1.0, 1))
         self.assertEqual(gate.other_model_flagged(rows, 0.41, MODEL), 3)
         self.assertEqual(gate.precision(rows, 0.41, other_weights), (0.0, 1))
+        both = _gate_rows([(0.9, True, kind)])
+        both[0]["provenance"][kind[0]].append(other_weights)          # drawn by both models: used by each
+        self.assertEqual(gate.precision(both, 0.41, MODEL), (1.0, 1))
+        self.assertEqual(gate.precision(both, 0.41, other_weights), (1.0, 1))
         self.assertEqual(gate.flagged_kind("hr_data", 0.4), "flagged:hr_data@0.40")
 
     def test_false_alarm_uses_random_rows(self):

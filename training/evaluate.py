@@ -335,7 +335,7 @@ def cmd_queue(args) -> None:
     sample = sorted(random.Random(f"{args.seed}/{name}").sample(fired, min(args.per_label, len(fired))))
     per_message = _max_scores(clf, (((key, i), i, text) for key in sample for i, text in enumerate(convs[key])))
     kind = gt.flagged_kind(name, threshold)
-    provenance = {kind: gt.model_id(doc)}   # thresholds.json matches the loaded model (_read_thresholds)
+    provenance = {kind: [gt.model_id(doc)]}   # thresholds.json matches the loaded model (_read_thresholds)
     existing = lb.load(args.labels)
     lines = []
     for key in sample:
