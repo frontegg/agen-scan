@@ -425,18 +425,27 @@ def _interrupted() -> int:
 
 
 def _is_isolated_child() -> bool:
-    """The marker is the pid of our parent. A stale or hand-set value does not match and is ignored."""
+    """The marker is the pid of our parent. A stale or hand-set value does not match and is ignored.
+    This works only because `unshare` without `--fork` and `sandbox-exec` run the command in place: the
+    child's parent pid is then the pid of the process that started the tool."""
     return os.environ.get(ISOLATED_ENV) == str(os.getppid())
 
 
 def _isolated_ok() -> bool:
-    """On Linux the child must see no network interface but `lo` before the guard starts."""
+    """On Linux the child must see no network interface but `lo` before the guard starts.
+
+    It reads /proc/self/net/dev, which follows the network namespace of this process. /sys/class/net is
+    wrong: it shows the namespace of whoever mounted sysfs, and a plain `unshare -rn` does not remount it,
+    so an isolated child would still list the host interfaces. A read or parse error fails closed."""
     if not sys.platform.startswith("linux"):
         return True
     try:
-        return set(os.listdir("/sys/class/net")) <= {"lo"}
-    except OSError:
+        with open("/proc/self/net/dev", encoding="ascii") as f:
+            lines = f.read().splitlines()[2:]  # two header lines
+        names = {line.partition(":")[0].strip() for line in lines if line.strip()}
+    except (OSError, ValueError):
         return False
+    return names == {"lo"}
 
 
 def main(argv=None) -> int:

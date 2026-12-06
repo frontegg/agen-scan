@@ -398,7 +398,7 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   line; the parent sets `AGEN_SCAN_ISOLATED` to its own pid, and the new process
   accepts it only when it equals its parent pid. A value set by hand (for
   example `1`) is not trusted and is ignored. On Linux the new process also
-  checks that `/sys/class/net` lists only `lo`, else it exits 2.
+  checks that `/proc/self/net/dev` lists only `lo`, else it exits 2.
 - **What the guard is not.** It stops accidental network and process calls from
   Python code: agenscan, its readers and the Python code of numpy. It is not a
   barrier against malicious code in the same process. `ctypes` calls, native
