@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import itertools
 import math
 import os
@@ -120,6 +121,9 @@ def _fetch_usage_error(out: str, since_days, max_chats) -> str | None:
     for flag, value in (("--since-days", since_days), ("--max-chats", max_chats)):
         if value is not None and value < 1:
             return f"error: {flag} must be 1 or more."
+    most = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.date(1970, 1, 1)).days
+    if since_days is not None and since_days > most:  # an older start date is not a date the API can take
+        return f"error: --since-days must be at most the days since 1970-01-01 ({most})."
     if not os.path.lexists(out):
         return None
     if not os.path.isdir(out):
@@ -394,9 +398,14 @@ def _scan(args, run: _Run, fetch_only: bool = False) -> int:
         return _guarded_scan(args, run)
 
 
-def _input_name(label: str, path: str, taken) -> str:
+def _input_name(label: str, path: str, taken, pseudonymize: bool = False) -> str:
     """`label: folder`, unique among `taken`: a repeated name gets its parent folder (`lee/export`), then
-    " (2)", " (3)", … The read stats of each input stay in the report."""
+    " (2)", " (3)", … The read stats of each input stay in the report.
+
+    With --pseudonymize-users no part of the path is used (a folder or file can be named after a person):
+    `label: input N`, numbered per label in the order the inputs were given."""
+    if pseudonymize:
+        return f"{label}: input {sum(name.startswith(label + ': ') for name in taken) + 1}"
     clean = path.rstrip("/" + os.sep) or path
     name = f"{label}: {os.path.basename(clean) or path}"
     if name in taken:
@@ -436,7 +445,7 @@ def _guarded_scan(args, run: _Run) -> int:
         except InputError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        name = _input_name(label, path, read_stats)
+        name = _input_name(label, path, read_stats, args.pseudonymize_users)
         read_stats[name] = stats.to_dict()
         if args.pseudonymize_users:  # a warning starts with the device owner, `user@host: `
             read_stats[name]["warnings"] = [re.sub(r"^\S+@\S+: ", "one device: ", w)

@@ -195,6 +195,36 @@ class ChatGptExportTest(unittest.TestCase):
                                                    "chatgpt_export: lee/export (2)"])
         self.assertEqual([st["records"] for st in doc["read_stats"].values()], [1, 1, 1])
 
+    def test_pseudonymized_inputs_hold_no_path_part(self):
+        """With --pseudonymize-users the input labels are `<label>: input N`: no folder or file name of a person."""
+        paths = []
+        for n, folder in enumerate(("mirabel.quint", "tobiah.vexler")):
+            mapping = {"u": _node("u", None, "user", _text(f"hello {n}"))}
+            paths.append(self.write([_conversation(mapping, "u", cid=f"c-{n}")], user={"email": f"u{n}@example.org"},
+                                    sub=os.path.join(folder, "export")))
+        named = os.path.join(self.tmp.name, "bobvex@example.com.zip")
+        with zipfile.ZipFile(named, "w") as zf:
+            zf.writestr("conversations.json", json.dumps([_conversation(
+                {"u": _node("u", None, "user", _text("hello 2"))}, "u", cid="c-2")]))
+            zf.writestr("user.json", json.dumps({"email": "u2@example.org"}))
+        paths.append(named)
+        out = os.path.join(self.tmp.name, "pseudo-report")
+        argv = ["scan", "--model", "off", "--pseudonymize-users", "--out", out]
+        for path in paths:
+            argv += ["--chatgpt-export", path]
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(argv)
+        self.assertEqual(code, 0, err.getvalue())
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual(list(doc["read_stats"]), [f"chatgpt_export: input {n}" for n in (1, 2, 3)])
+        for name in ("findings.json", "report.html", "report.md"):
+            with open(os.path.join(out, name), encoding="utf-8") as fh:
+                text = fh.read()
+            for person in ("mirabel", "quint", "tobiah", "vexler", "bobvex"):
+                self.assertNotIn(person, text.lower(), name)
+
     def test_chatgpt_owner_falls_back(self):
         mapping = {"u": _node("u", None, "user", _text("hi"))}
         cases = (({"id": "user-abc", "email": ""}, "user-abc", 0), ({}, "chatgpt user", 0),

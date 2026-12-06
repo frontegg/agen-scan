@@ -3,6 +3,7 @@
 Loopback only. `--model off` keeps the runs fast and free of numpy.
 """
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -400,6 +401,18 @@ class EndToEndTest(unittest.TestCase):
                         self.assertIn(f"error: {option} must be 1 or more.", proc.stderr)
                         cmd = _cli("fetch-claude", "--out", self.path("lim-dump"), option, value, env=env)
                         self.assertEqual(cmd.returncode, 2)
+            # More days than since 1970-01-01: a usage error (exit 2 for both commands), not an OverflowError.
+            most = (datetime.date.today() - datetime.date(1970, 1, 1)).days
+            for value in (str(most + 2), "99999999999"):
+                with self.subTest(option="--since-days", value=value):
+                    want = "error: --since-days must be at most the days since 1970-01-01 ("
+                    proc = _cli("scan", "--fetch-claude", self.path("lim-dump"), "--since-days", value, "--model",
+                                "off", "--out", self.path("lim-report"), env=env)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn(want, proc.stderr)
+                    cmd = _cli("fetch-claude", "--out", self.path("lim-dump"), "--since-days", value, env=env)
+                    self.assertEqual(cmd.returncode, 2, cmd.stderr)
+                    self.assertIn(want, cmd.stderr)
             requests = api.requests
         self.assertEqual(requests, 0)
         self.assertFalse(os.path.exists(self.path("lim-dump")))

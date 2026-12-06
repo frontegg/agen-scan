@@ -358,7 +358,7 @@ applies.
 |---|---|
 | `--model on\|off` | The local model. Default: on when it is installed, else the rules only with a notice. `on` stops with exit 2 when the model is not installed. `off` runs nothing of the model, also when the installed model is broken. |
 | `--model-dir DIR` | Load the local model from this folder. It turns the model on. Not with `--model off`. |
-| `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. |
+| `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. The inputs are named `<source>: input 1`, `input 2`, …, with no folder or file name. |
 | `--forensic` | Also write the forensic lab. See below. Not with `--pseudonymize-users`. |
 | `--isolate` | Run the scan with no network at the OS level, in addition to the egress guard. Linux: the scan runs again under `unshare -rn`. macOS: under `sandbox-exec -p '(version 1)(allow default)(deny network*)'`. Ubuntu 23.10 and later block this by default; allow it with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or use airplane mode. Other systems, or a tool that fails (for example, user namespaces are off): exit 2 with `error: --isolate is not available on this system. Use airplane mode.` The exit code and output of the scan pass through. |
 | `--since-days N`, `--max-chats N`, `--no-sessions` | Limit the fetch of `--fetch-claude`. N is 1 or more. Exit 2 without `--fetch-claude`. |
