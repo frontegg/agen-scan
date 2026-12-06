@@ -114,26 +114,26 @@ class WordPiece:
         return words
 
     def _word_ids(self, word: str) -> list[int]:
+        if len(word) > self.max_chars:
+            # Not cached: a long word is always [UNK], and keeping its text would hold memory for nothing.
+            return [self.unk_id]
         hit = self._cache.get(word)
         if hit is not None:
             return hit
-        if len(word) > self.max_chars:
-            ids = [self.unk_id]
-        else:
-            ids, start, n = [], 0, len(word)
-            while start < n:
-                end, found = n, None
-                while start < end:
-                    piece = word[start:end] if start == 0 else self.prefix + word[start:end]
-                    if piece in self.vocab:
-                        found = self.vocab[piece]
-                        break
-                    end -= 1
-                if found is None:
-                    ids = [self.unk_id]
+        ids, start, n = [], 0, len(word)
+        while start < n:
+            end, found = n, None
+            while start < end:
+                piece = word[start:end] if start == 0 else self.prefix + word[start:end]
+                if piece in self.vocab:
+                    found = self.vocab[piece]
                     break
-                ids.append(found)
-                start = end
+                end -= 1
+            if found is None:
+                ids = [self.unk_id]
+                break
+            ids.append(found)
+            start = end
         if len(self._cache) < _CACHE_LIMIT:
             self._cache[word] = ids
         return ids

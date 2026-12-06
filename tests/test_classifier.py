@@ -106,6 +106,15 @@ class WordPieceTest(unittest.TestCase):
         sigma = WordPiece(json.dumps(doc).encode())
         self.assertEqual(sigma.encode("board\u03a3"), [8, len(fx.VOCAB)])
 
+    def test_long_words_are_unk_and_not_cached(self):
+        wp = WordPiece(fx.tokenizer_bytes())
+        for i in range(50):
+            word = f"{i:04d}" + "x" * (wp.max_chars + 10)
+            self.assertEqual(wp.encode(word), [wp.unk_id])
+        self.assertEqual(wp._cache, {})
+        self.assertEqual(wp.encode("hello"), [5])
+        self.assertIn("hello", wp._cache)
+
     def test_refuses_other_tokenizer_kinds(self):
         doc = json.loads(fx.tokenizer_bytes())
         doc["model"]["type"] = "BPE"

@@ -117,11 +117,20 @@ def main(split: str, workers: int = 8, out: Path | None = None):
                 err = exc
         return name, f"FAILED {err}"
 
+    failed = []
     with ThreadPoolExecutor(workers) as ex:
         for f in as_completed([ex.submit(run, n, p) for n, p in todo]):
-            print(*f.result(), flush=True)
+            name, result = f.result()
+            print(name, result, flush=True)
+            if isinstance(result, str):
+                failed.append(name)
+    if failed:
+        print(f"{split}: {len(failed)} of {len(todo)} calls failed after 3 tries: {', '.join(sorted(failed))}. "
+              "Run the same command again: it makes only the missing files. Do not train on this split yet.",
+              file=sys.stderr, flush=True)
+    return failed
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 8,
-         Path(sys.argv[3]) if len(sys.argv) > 3 else None)
+    sys.exit(1 if main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 8,
+                       Path(sys.argv[3]) if len(sys.argv) > 3 else None) else 0)
