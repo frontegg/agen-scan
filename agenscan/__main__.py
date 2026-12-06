@@ -206,14 +206,42 @@ def _fetch_stage(args, run) -> int | None:
     return None
 
 
+def _existing_part(path: str) -> tuple[str, list[str]]:
+    """The nearest folder of `path` that exists, and the names below it that do not exist yet."""
+    path, tail = os.path.abspath(path), []
+    while not os.path.exists(path):
+        parent, name = os.path.split(path)
+        if parent == path:
+            break
+        tail.insert(0, name)
+        path = parent
+    return path, tail
+
+
 def _dump_in_report_error(dump: str, out: str) -> str | None:
     """The error line when the fetch folder is the report folder or inside it, else None. The dump holds the
-    prompts and secrets in clear text, and the report folder is the one that people share."""
-    real_dump, real_out = (os.path.normcase(os.path.realpath(p)) for p in (dump, out))
-    if real_dump == real_out or real_dump.startswith(real_out.rstrip(os.sep) + os.sep):
-        return (f"error: --fetch-claude {dump} is in the report folder {out}. The fetched chats hold the prompts "
-                "and secrets in clear text: give a folder outside the report folder.")
-    return None
+    prompts and secrets in clear text, and the report folder is the one that people share.
+
+    Folders that exist are compared by identity (`samefile`), so a link or another letter case on a
+    case-insensitive disk (macOS, Windows) is the same folder. Names that do not exist yet are compared
+    without case: on a case-sensitive disk this refuses a little more, never less."""
+    out_base, out_tail = _existing_part(out)
+    out_tail = [name.casefold() for name in out_tail]
+    base, rest = _existing_part(dump)
+    here = os.path.realpath(base)
+    while True:
+        try:
+            same = os.path.samefile(here, out_base)
+        except OSError:
+            same = False
+        if same and [name.casefold() for name in rest[:len(out_tail)]] == out_tail:
+            return (f"error: --fetch-claude {dump} is in the report folder {out}. The fetched chats hold the "
+                    "prompts and secrets in clear text: give a folder outside the report folder.")
+        parent, name = os.path.split(here)
+        if parent == here:
+            return None
+        rest.insert(0, name)
+        here = parent
 
 
 def _input_path_error(args) -> str | None:

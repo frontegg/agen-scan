@@ -342,18 +342,25 @@ class EndToEndTest(unittest.TestCase):
                 self.assertFalse(os.path.exists(out))
 
     def test_fetch_folder_must_be_outside_the_report_folder(self):
-        """The dump holds the prompts in clear text: the same folder, a sub-folder, or a link to either is
-        refused before any request (no key is needed to see the error), and nothing is made."""
+        """The dump holds the prompts in clear text: the same folder, a sub-folder, a link to either, or another
+        letter case on a case-insensitive disk is refused before any request, and nothing is made."""
+        new_out = self.path("new-report")  # neither folder exists yet
+        cases = [("new", os.path.join(new_out, "raw"), new_out), ("new same", new_out, new_out)]
         out = self.path("shared-report")
+        os.makedirs(out)
+        cases += [("same", out, out), ("nested", os.path.join(out, "raw"), out),
+                  ("nested deeper", os.path.join(out, "a", "..", "b", "raw"), out)]
         link = self.path("link-to-report")
-        cases = [("same", out, out), ("nested", os.path.join(out, "raw"), out)]
-        if hasattr(os, "symlink"):
-            os.makedirs(out)
-            try:
-                os.symlink(out, link, target_is_directory=True)
-                cases.append(("link", os.path.join(link, "raw"), out))
-            except OSError:  # no right to make links (Windows without developer mode)
-                pass
+        try:
+            os.symlink(out, link, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:  # only "no right to make links" (Windows) may skip
+                raise
+        else:
+            cases += [("link", os.path.join(link, "raw"), out), ("link as out", os.path.join(out, "raw"), link)]
+        swapped = os.path.join(os.path.dirname(out), os.path.basename(out).swapcase())
+        if os.path.exists(swapped):  # a case-insensitive disk (macOS, Windows)
+            cases.append(("other case", os.path.join(swapped, "raw"), out))
         for name, dump, report_dir in cases:
             with self.subTest(case=name):
                 err = io.StringIO()
@@ -362,8 +369,21 @@ class EndToEndTest(unittest.TestCase):
                     code = main(["scan", "--fetch-claude", dump, "--model", "off", "--out", report_dir])
                 self.assertEqual(code, 2, err.getvalue())
                 self.assertIn("is in the report folder", err.getvalue())
-                self.assertFalse(os.path.exists(os.path.join(out, "raw")))
-                self.assertFalse(os.path.exists(os.path.join(out, "index.html")))
+                self.assertFalse(os.path.exists(new_out))
+                self.assertEqual(os.listdir(out), [])
+
+    def test_fetch_folder_beside_the_report_folder_is_allowed(self):
+        """A folder with the same name start, a sibling, or the parent of the report folder is not inside it."""
+        from agenscan.__main__ import _dump_in_report_error
+        out = self.path("side-report")
+        others = (self.path("side-report-raw"), self.path("side-raw"), os.path.dirname(out))
+        for made in (False, True):
+            if made:
+                os.makedirs(out)
+            for dump in others:
+                with self.subTest(dump=dump, made=made):
+                    self.assertIsNone(_dump_in_report_error(dump, out))
+            self.assertIsNotNone(_dump_in_report_error(os.path.join(out, "x"), out))
 
     def test_fetch_folder_must_be_new_or_empty(self):
         """A reused dump folder would mix old chats into the report: exit 2 before any request."""
