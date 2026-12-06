@@ -23,6 +23,9 @@ REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
 FETCH_OPTIONS = ("--since-days", "--max-chats", "--no-sessions")
 OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
 ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # the parent's pid; the re-run trusts it only when it equals its own parent pid
+# Never given to the isolated child: a scan does not fetch. The first one is claude_api.KEY_ENV, written out
+# here because claude_api loads only to fetch (a test checks they are the same).
+FETCH_ENV = ("ANTHROPIC_COMPLIANCE_ACCESS_KEY", "AGEN_SCAN_API_BASE")
 UNAVAILABLE = "error: --isolate is not available on this system. Use airplane mode."
 MAC_PROFILE = "(version 1)(allow default)(deny network*)"
 PROGRESS_EVERY = 2_000  # user messages between two progress lines of the local model
@@ -63,15 +66,18 @@ def _parser() -> argparse.ArgumentParser:
                    help="ChatGPT data export (personal or Edu account): ZIP file or folder")
     s.add_argument("--claude-api-dump", action="append", default=[], metavar="DIR",
                    help="folder written by `agen-scan fetch-claude` (Claude Enterprise Compliance API)")
-    s.add_argument("--fetch-claude", metavar="DIR", default=None,
-                   help="Claude Enterprise in one command: read the Compliance API into DIR (key from "
-                        "ANTHROPIC_COMPLIANCE_ACCESS_KEY), then scan DIR with no network. DIR holds prompt text "
-                        "and stays.")
-    s.add_argument("--since-days", type=int, default=None,
-                   help="with --fetch-claude: only chats and sessions created in the last N days")
-    s.add_argument("--max-chats", type=int, default=None, help="with --fetch-claude: stop after N chats")
-    s.add_argument("--no-sessions", action="store_true",
-                   help="with --fetch-claude: skip Claude Code and Cowork session transcripts")
+    fetch = s.add_argument_group("Claude Compliance API fetch", "Options that only --fetch-claude uses.")
+    s.fetch_group = fetch  # tests compare it with FETCH_ONLY_OPTIONS
+    fetch.add_argument("--fetch-claude", metavar="DIR", default=None,
+                       help="Claude Enterprise in one command: read the Compliance API into DIR (key from "
+                            "ANTHROPIC_COMPLIANCE_ACCESS_KEY), then scan DIR with no network. DIR holds prompt "
+                            "text and stays.")
+    fetch.add_argument("--since-days", type=int, default=None, metavar="N",
+                       help="with --fetch-claude: only chats and sessions created in the last N days")
+    fetch.add_argument("--max-chats", type=int, default=None, metavar="N",
+                       help="with --fetch-claude: stop after N chats")
+    fetch.add_argument("--no-sessions", action="store_true",
+                       help="with --fetch-claude: skip Claude Code and Cowork session transcripts")
     s.add_argument("--device-bundles", action="append", default=[], metavar="DIR",
                    help="folder with bundles from the collector script")
     s.add_argument("--out", default="agen-scan-report", help="report folder (default: agen-scan-report)")
@@ -599,11 +605,13 @@ def _site_dirs() -> set:
 
 
 def _child_env() -> dict:
-    """The child's environment: the marker, and the folder of this agenscan first on PYTHONPATH.
+    """The child's environment: no fetch variable (the key never reaches the scan), the marker, and the folder
+    of this agenscan first on PYTHONPATH.
 
     An installed agenscan lives in a site directory, which the child has on sys.path already: that folder is
     not added, because on PYTHONPATH it would come before the standard library."""
-    env = {**os.environ, ISOLATED_ENV: str(os.getpid())}
+    env = {k: v for k, v in os.environ.items() if k not in FETCH_ENV}
+    env[ISOLATED_ENV] = str(os.getpid())
     root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
     if os.path.realpath(root) in _site_dirs():
         return env
@@ -612,6 +620,7 @@ def _child_env() -> dict:
     return env
 
 
+# The options of the "Claude Compliance API fetch" group, and whether each takes a value (a test checks it).
 FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats": True, "--no-sessions": False}
 
 
