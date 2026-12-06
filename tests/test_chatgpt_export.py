@@ -137,6 +137,44 @@ class ChatGptExportTest(unittest.TestCase):
             (ASSISTANT, ""), (ASSISTANT, "")])
         self.assertEqual(stats.user_records, 1)
 
+    def test_two_exports_in_one_path_are_refused(self):
+        mapping = {"u": _node("u", None, "user", _text("hi"))}
+        conv = json.dumps([_conversation(mapping, "u")])
+        folder = os.path.join(self.tmp.name, "two")
+        for sub, email in (("a", "dana@example.com"), ("b", "lee@example.com")):
+            os.makedirs(os.path.join(folder, sub))
+            with open(os.path.join(folder, sub, "conversations.json"), "w") as fh:
+                fh.write(conv)
+            with open(os.path.join(folder, sub, "user.json"), "w") as fh:
+                json.dump({"email": email}, fh)
+        zpath = os.path.join(self.tmp.name, "two.zip")
+        with zipfile.ZipFile(zpath, "w") as zf:
+            for sub in ("a", "b"):
+                zf.writestr(f"{sub}/conversations.json", conv)
+                zf.writestr(f"{sub}/user.json", json.dumps({"email": f"{sub}@example.com"}))
+        for path in (folder, zpath):
+            with self.subTest(path=os.path.basename(path)):
+                with self.assertRaises(InputError) as caught:
+                    chatgpt_export.read(path)
+                self.assertEqual(str(caught.exception),
+                                 f"{path} holds more than one ChatGPT export (2 user.json files). "
+                                 "Give each export with its own --chatgpt-export.")
+
+    def test_chatgpt_export_can_be_given_more_than_once(self):
+        exports = []
+        for name, email in (("one", "dana@example.com"), ("two", "lee@example.com")):
+            mapping = {"u": _node("u", None, "user", _text(f"hello from {name}"))}
+            exports.append(self.write([_conversation(mapping, "u", cid=f"c-{name}")], user={"email": email}, sub=name))
+        out = os.path.join(self.tmp.name, "report")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["scan", "--chatgpt-export", exports[0], "--chatgpt-export", exports[1], "--model", "off",
+                         "--out", out])
+        self.assertEqual(code, 0, err.getvalue())
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual((doc["totals"]["users"], doc["totals"]["conversations"]), (2, 2))
+
     def test_chatgpt_owner_falls_back(self):
         mapping = {"u": _node("u", None, "user", _text("hi"))}
         cases = (({"id": "user-abc", "email": ""}, "user-abc", 0), ({}, "chatgpt user", 0),

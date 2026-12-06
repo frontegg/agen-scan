@@ -51,6 +51,13 @@ def _parse(name: str, data: bytes) -> Any:
         raise InputError(f"{name} is not valid JSON. The export is damaged or not complete.") from None
 
 
+def _one_export(path: str, users: int) -> None:
+    """Two user.json files mean two exports: their chats would all get the first owner."""
+    if users > 1:
+        raise InputError(f"{path} holds more than one ChatGPT export ({users} user.json files). "
+                         "Give each export with its own --chatgpt-export.")
+
+
 def _load(path: str) -> tuple[list[tuple[str, Any]], Any, bool]:
     """(conversation files as (name, data) in name order, user.json data, user.json found)."""
     files: list[tuple[str, Any]] = []
@@ -60,12 +67,12 @@ def _load(path: str) -> tuple[list[tuple[str, Any]], Any, bool]:
         for root, dirs, names in os.walk(path):
             dirs.sort()
             found.extend(os.path.join(root, n) for n in names if CONVERSATIONS.match(n) or n == USER_FILE)
+        _one_export(path, sum(1 for f in found if os.path.basename(f) == USER_FILE))
         for full in sorted(found, key=lambda f: (_order(os.path.basename(f)), f)):
             with open(full, "rb") as fh:
                 data = _parse(f"{path}: {os.path.basename(full)}", fh.read())
             if os.path.basename(full) == USER_FILE:
-                if not has_user:
-                    user, has_user = data, True
+                user, has_user = data, True
             else:
                 files.append((os.path.basename(full), data))
         return files, user, has_user
@@ -73,14 +80,14 @@ def _load(path: str) -> tuple[list[tuple[str, Any]], Any, bool]:
         raise InputError(f"{path}: not a folder and not a ZIP file")
     with zipfile.ZipFile(path) as zf:
         members = [i for i in zf.infolist() if not i.is_dir()]
+        _one_export(path, sum(1 for i in members if os.path.basename(i.filename) == USER_FILE))
         for info in sorted(members, key=lambda i: (_order(os.path.basename(i.filename)), i.filename)):
             base = os.path.basename(info.filename)
             if not (CONVERSATIONS.match(base) or base == USER_FILE):
                 continue
             data = _parse(f"{path}: {base}", zf.read(info))
             if base == USER_FILE:
-                if not has_user:
-                    user, has_user = data, True
+                user, has_user = data, True
             else:
                 files.append((base, data))
     return files, user, has_user

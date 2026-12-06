@@ -239,6 +239,8 @@ agen-scan scan --chatgpt-export /path/to/chatgpt-export.zip --out ./agen-scan-re
 - It reads `conversations.json`, or `conversations-000.json`,
   `conversations-001.json`, … in number order (`-2` before `-10`), and `user.json` for the owner
   (`email`, else `id`, else `chatgpt user`). A ZIP file or the unpacked folder.
+  One export per path: a path with more than one `user.json` stops the scan
+  (exit 2). Give `--chatgpt-export` once for each export.
 - It reads every message of each chat, also the first version of an edited
   prompt: that version also left the computer.
 - User, assistant and tool messages are read; system messages are not. An
