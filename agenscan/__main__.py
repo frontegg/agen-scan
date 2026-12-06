@@ -21,7 +21,8 @@ from .rules import CATEGORIES, CREDENTIALS
 
 REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
 OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
-ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # set by the parent for the re-run: only "do not re-run again", not a security switch
+ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # the parent's pid; the re-run trusts it only when it equals its own parent pid
+UNAVAILABLE = "error: --isolate is not available on this system. Use airplane mode."
 MAC_PROFILE = "(version 1)(allow default)(deny network*)"
 PROGRESS_EVERY = 2_000  # user messages between two progress lines of the local model
 # The notice counts: categories that only the local model checks, and the rule categories that it also checks.
@@ -396,26 +397,49 @@ def _run_isolated(argv: list) -> int:
     blocks new processes. The child gets ISOLATED_ENV, so it does not start another one, and it installs
     its own guard."""
     prefix = _isolation_prefix()
-    unavailable = "error: --isolate is not available on this system. Use airplane mode."
+    unavailable = UNAVAILABLE
     if prefix is None:
         _err(unavailable)
         return 2
     try:  # the tool can exist but fail (for example, user namespaces are off): never scan without isolation
         probe = subprocess.run([*prefix, sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except KeyboardInterrupt:
+        return _interrupted()
     except OSError:
         probe = None
     if probe is None or probe.returncode != 0:
         _err(unavailable)
         return 2
-    env = {**os.environ, ISOLATED_ENV: "1"}
+    env = {**os.environ, ISOLATED_ENV: str(os.getpid())}
     try:
-        return subprocess.run([*prefix, sys.executable, "-m", "agenscan", *argv], env=env, check=False).returncode
+        code = subprocess.run([*prefix, sys.executable, "-m", "agenscan", *argv], env=env, check=False).returncode
     except KeyboardInterrupt:
-        return 130
+        return _interrupted()
     except OSError:
         _err(unavailable)
         return 2
+    return 128 - code if code < 0 else code  # killed by signal N: the shell code 128 + N
+
+
+def _interrupted() -> int:
+    print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
+    return 130
+
+
+def _is_isolated_child() -> bool:
+    """The marker is the pid of our parent. A stale or hand-set value does not match and is ignored."""
+    return os.environ.get(ISOLATED_ENV) == str(os.getppid())
+
+
+def _isolated_ok() -> bool:
+    """On Linux the child must see no network interface but `lo` before the guard starts."""
+    if not sys.platform.startswith("linux"):
+        return True
+    try:
+        return set(os.listdir("/sys/class/net")) <= {"lo"}
+    except OSError:
+        return False
 
 
 def main(argv=None) -> int:
@@ -425,8 +449,12 @@ def main(argv=None) -> int:
         _err(f"error: {removed} was removed in 1.0. Use --model on or --model off.")
         return 2
     args = _parser().parse_args(argv)
-    if args.command == "scan" and args.isolate and os.environ.get(ISOLATED_ENV) != "1":
-        return _run_isolated(argv)
+    if args.command == "scan" and args.isolate:
+        if not _is_isolated_child():
+            return _run_isolated(argv)
+        if not _isolated_ok():
+            _err(UNAVAILABLE)
+            return 2
     if args.command == "scan":
         run = _Run(args)
         try:
