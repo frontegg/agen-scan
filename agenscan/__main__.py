@@ -100,6 +100,7 @@ def _parser() -> argparse.ArgumentParser:
     f.add_argument("--max-chats", type=int, help="stop after N chats")
     f.add_argument("--no-sessions", action="store_true", help="skip Claude Code and Cowork session transcripts")
     f.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
+    p.scan_parser = s  # _child_argv() resolves scan options (also abbreviated ones) with it
     return p
 
 
@@ -320,7 +321,8 @@ def _progress_printer():
     return progress
 
 
-def _scan(args, run: _Run) -> int:
+def _scan(args, run: _Run, fetch_only: bool = False) -> int:
+    """The scan. `fetch_only` (the parent of `--isolate --fetch-claude`): the checks and the fetch stage only."""
     given = [flag for flag, on in zip(FETCH_OPTIONS, (args.since_days is not None, args.max_chats is not None,
                                                       args.no_sessions)) if on]
     if given and not args.fetch_claude:
@@ -335,13 +337,15 @@ def _scan(args, run: _Run) -> int:
         print("error: --forensic shows the conversations, so it cannot hide the users. "
               "Use one of --forensic and --pseudonymize-users.", file=sys.stderr)
         return 2
-    for name in OLD_ENV:
+    for name in OLD_ENV if not fetch_only else ():  # the isolated child warns
         if os.environ.get(name):
             _err(f"warning: {name} is no longer used (Ollama was removed in 1.0).")
     if args.fetch_claude:  # before the report folder: a fetch error leaves no report folder
         stop = _fetch_stage(args, run)
         if stop is not None:
             return stop
+    if fetch_only:
+        return 0
     try:
         os.makedirs(args.out, exist_ok=True)
         probe = os.path.join(args.out, ".agen-scan-write-test")
@@ -512,10 +516,8 @@ def _isolation_prefix() -> list | None:
     return None
 
 
-def _run_isolated(argv: list) -> int:
-    """Run this scan again with no network and return its exit code. Runs before egress.guard(): the guard
-    blocks new processes. The child gets ISOLATED_ENV, so it does not start another one, and it installs
-    its own guard."""
+def _isolation_ready() -> list | int:
+    """The isolation prefix after a probe run, or an exit code after the error line (2, or 130 on Ctrl-C)."""
     prefix = _isolation_prefix()
     unavailable = UNAVAILABLE
     if prefix is None:
@@ -531,6 +533,18 @@ def _run_isolated(argv: list) -> int:
     if probe is None or probe.returncode != 0:
         _err(unavailable)
         return 2
+    return prefix
+
+
+def _run_isolated(argv: list, prefix: list | None = None) -> int:
+    """Run this scan again with no network and return its exit code. Runs before egress.guard(): the guard
+    blocks new processes. The child gets ISOLATED_ENV, so it does not start another one, and it installs
+    its own guard. `prefix`: the isolation was already probed."""
+    if prefix is None:
+        prefix = _isolation_ready()
+        if isinstance(prefix, int):
+            return prefix
+    unavailable = UNAVAILABLE
     env = _child_env()
     try:  # -P: the cwd is not put on sys.path, so a folder named agenscan there is never imported
         child = subprocess.Popen([*prefix, sys.executable, "-P", "-m", "agenscan", *argv], env=env)
@@ -558,6 +572,47 @@ def _child_env() -> dict:
     old = env.get("PYTHONPATH")
     env["PYTHONPATH"] = root + os.pathsep + old if old else root
     return env
+
+
+FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats": True, "--no-sessions": False}
+
+
+def _child_argv(argv: list, scan_parser: argparse.ArgumentParser, dump: str) -> list:
+    """The argv of the isolated child after the parent fetched: no fetch option, `--claude-api-dump DUMP` added.
+
+    Options are resolved as argparse does (an exact name, else a unique prefix: `--fetch` is `--fetch-claude`),
+    so an abbreviated fetch option is removed too. `FETCH_ONLY_OPTIONS` says whether an option takes a value."""
+    names = list(scan_parser._option_string_actions)
+    out, i = [argv[0]], 1
+    while i < len(argv):
+        token = argv[i]
+        name, eq, _ = token.partition("=")
+        matches = [name] if name in names else [n for n in names if n.startswith(name)]
+        if token.startswith("--") and len(matches) == 1 and matches[0] in FETCH_ONLY_OPTIONS:
+            i += 2 if FETCH_ONLY_OPTIONS[matches[0]] and not eq else 1
+            continue
+        out.append(token)
+        i += 1
+    return [*out, "--claude-api-dump", dump]
+
+
+def _fetch_then_isolate(args, argv: list, scan_parser: argparse.ArgumentParser) -> int:
+    """`scan --isolate --fetch-claude DIR`: the fetch needs the network, so the parent fetches (outside isolation
+    and outside the guard, after the same checks), then scans DIR in the isolated child.
+
+    Isolation is checked first: when it is not available, nothing is downloaded. A fetch error: no child."""
+    prefix = _isolation_ready()
+    if isinstance(prefix, int):
+        return prefix
+    run = _Run(args)
+    code = _scan_command(args, run, fetch_only=True)
+    if code or not run.fetched:
+        return code
+    code = _run_isolated(_child_argv(argv, scan_parser, run.fetched), prefix)
+    if code:
+        _err(f"note: {run.fetched} stays and holds the fetched chats. Scan it again with "
+             f"--claude-api-dump {run.fetched}.")
+    return code
 
 
 def _interrupted() -> int:
@@ -595,9 +650,12 @@ def main(argv=None) -> int:
     if removed:
         _err(f"error: {removed} was removed in 1.0. Use --model on or --model off.")
         return 2
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     if args.command == "scan" and args.isolate:
         if not _is_isolated_child():
+            if args.fetch_claude:
+                return _fetch_then_isolate(args, argv, parser.scan_parser)
             return _run_isolated(argv)
         if not _isolated_ok():
             _err(UNAVAILABLE)
@@ -612,10 +670,10 @@ def main(argv=None) -> int:
     return _other_command(args)
 
 
-def _scan_command(args, run: _Run) -> int:
+def _scan_command(args, run: _Run, fetch_only: bool = False) -> int:
     """`scan` with its exit map (design §4.7)."""
     try:
-        code = _scan(args, run)
+        code = _scan(args, run, fetch_only)
     except egress.Blocked as exc:
         return _blocked(*(egress.tripped or (exc.event, exc.module, egress.model_started)))
     except egress.GuardError as exc:
