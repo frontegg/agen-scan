@@ -21,7 +21,7 @@ OUTBOUND_ROLES = (USER, TOOL_CALL, TOOL_RESULT, FILE, PROJECT_DOC)
 
 @dataclass
 class Record:
-    source: str  # claude_export | claude_api | claude_code | codex | device
+    source: str  # claude_export | claude_api | chatgpt_export | claude_code | codex | device
     user: str  # email, or user@host for device bundles
     conversation_id: str
     role: str

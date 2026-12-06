@@ -16,10 +16,11 @@ import agenscan
 from . import classifier, egress, forensic, report, shape
 from .analyze import RULE_CATEGORIES, analyze
 from .records import InputError, ReadStats
-from .readers import claude_api_dump, claude_export, device_bundle
+from .readers import chatgpt_export, claude_api_dump, claude_export, device_bundle
 from .rules import CATEGORIES, CREDENTIALS
 
 REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
+FETCH_OPTIONS = ("--since-days", "--max-chats", "--no-sessions")
 OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
 ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # the parent's pid; the re-run trusts it only when it equals its own parent pid
 UNAVAILABLE = "error: --isolate is not available on this system. Use airplane mode."
@@ -58,8 +59,19 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("scan", help="scan one or more inputs and write the report")
     s.add_argument("--claude-export", action="append", default=[], metavar="PATH",
                    help="Claude organization data export: ZIP file or folder")
+    s.add_argument("--chatgpt-export", action="append", default=[], metavar="PATH",
+                   help="ChatGPT data export (personal or Edu account): ZIP file or folder")
     s.add_argument("--claude-api-dump", action="append", default=[], metavar="DIR",
                    help="folder written by `agen-scan fetch-claude` (Claude Enterprise Compliance API)")
+    s.add_argument("--fetch-claude", metavar="DIR", default=None,
+                   help="Claude Enterprise in one command: read the Compliance API into DIR (key from "
+                        "ANTHROPIC_COMPLIANCE_ACCESS_KEY), then scan DIR with no network. DIR holds prompt text "
+                        "and stays.")
+    s.add_argument("--since-days", type=int, default=None,
+                   help="with --fetch-claude: only chats and sessions created in the last N days")
+    s.add_argument("--max-chats", type=int, default=None, help="with --fetch-claude: stop after N chats")
+    s.add_argument("--no-sessions", action="store_true",
+                   help="with --fetch-claude: skip Claude Code and Cowork session transcripts")
     s.add_argument("--device-bundles", action="append", default=[], metavar="DIR",
                    help="folder with bundles from the collector script")
     s.add_argument("--out", default="agen-scan-report", help="report folder (default: agen-scan-report)")
@@ -91,29 +103,55 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _fetch(args) -> int:
-    from . import claude_api  # loaded only for this command
+def _fetch_claude(out: str, since_days, max_chats, sessions: bool, error_code: int, base_url=None) -> dict | int:
+    """Read the Compliance API into `out`: the manifest, or an exit code after the error line.
+
+    No key: 2. A fetch error: `error_code` (3 for `fetch-claude`, 2 for `scan --fetch-claude`, design §12)."""
+    from . import claude_api  # loaded only to fetch: a scan without it imports no network module
 
     key = os.environ.get(claude_api.KEY_ENV, "").strip()
     if not key:
-        print(f"error: set {claude_api.KEY_ENV}. The key is read from the environment only.", file=sys.stderr)
+        _err(f"error: set {claude_api.KEY_ENV}. The key is read from the environment only.")
         return 2
+    base_url = base_url or os.environ.get("AGEN_SCAN_API_BASE") or claude_api.DEFAULT_BASE
     try:
-        base_url = args.base_url or os.environ.get("AGEN_SCAN_API_BASE") or claude_api.DEFAULT_BASE
         client = claude_api.Client(key, base_url)
-        manifest = claude_api.fetch(client, args.out, args.since_days, args.max_chats, not args.no_sessions,
-                                    log=lambda m: print(m, file=sys.stderr))
+        manifest = claude_api.fetch(client, out, since_days, max_chats, sessions, log=_err)
     except (claude_api.ApiError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 3
+        _err(f"error: {exc}")
+        return error_code
     except OSError as exc:  # the client turns network errors into ApiError: this is a local write
-        print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
+        _err(f"error: cannot write {exc.filename or out}: {exc.strerror or exc}")
         return 2
     for note in manifest["notes"]:
-        print(f"note: {note}", file=sys.stderr)
+        _err(f"note: {note}")
+    return manifest
+
+
+def _fetch(args) -> int:
+    manifest = _fetch_claude(args.out, args.since_days, args.max_chats, not args.no_sessions, 3, args.base_url)
+    if isinstance(manifest, int):
+        return manifest
     print(f"fetched {manifest['chats']} chats and {manifest['sessions']} sessions into {args.out} "
           f"({manifest['requests']} requests)")
     return 0
+
+
+def _fetch_stage(args, run) -> int | None:
+    """Stage 1 of `scan --fetch-claude`: fetch into DIR, outside the egress guard. None: go on to the scan.
+
+    A fetch error stops before the scan (exit 2). DIR stays: it can be scanned again with --claude-api-dump."""
+    run.step("fetching from the Compliance API")
+    try:
+        manifest = _fetch_claude(args.fetch_claude, args.since_days, args.max_chats, not args.no_sessions, 2)
+    except OSError as exc:
+        _err(f"error: cannot write {exc.filename or args.fetch_claude}: {exc.strerror or exc}")
+        return 2
+    if isinstance(manifest, int):
+        return manifest
+    _err(f"fetched {manifest['chats']} chats into {args.fetch_claude}")
+    args.claude_api_dump.append(args.fetch_claude)
+    return None
 
 
 def _install_hint() -> str | None:
@@ -215,9 +253,15 @@ def _progress_printer():
 
 
 def _scan(args, run: _Run) -> int:
-    if not (args.claude_export or args.device_bundles or args.claude_api_dump):
-        print("error: give at least one input (--claude-export, --claude-api-dump, --device-bundles)",
-              file=sys.stderr)
+    given = [flag for flag, on in zip(FETCH_OPTIONS, (args.since_days is not None, args.max_chats is not None,
+                                                      args.no_sessions)) if on]
+    if given and not args.fetch_claude:
+        _err(f"error: {given[0]} needs --fetch-claude.")
+        return 2
+    if not (args.claude_export or args.chatgpt_export or args.device_bundles or args.claude_api_dump
+            or args.fetch_claude):
+        print("error: give at least one input (--claude-export, --chatgpt-export, --claude-api-dump, "
+              "--fetch-claude, --device-bundles)", file=sys.stderr)
         return 2
     if args.forensic and args.pseudonymize_users:
         print("error: --forensic shows the conversations, so it cannot hide the users. "
@@ -226,6 +270,10 @@ def _scan(args, run: _Run) -> int:
     for name in OLD_ENV:
         if os.environ.get(name):
             _err(f"warning: {name} is no longer used (Ollama was removed in 1.0).")
+    if args.fetch_claude:  # before the report folder: a fetch error leaves no report folder
+        stop = _fetch_stage(args, run)
+        if stop is not None:
+            return stop
     try:
         os.makedirs(args.out, exist_ok=True)
         probe = os.path.join(args.out, ".agen-scan-write-test")
@@ -255,6 +303,7 @@ def _guarded_scan(args, run: _Run) -> int:
     run.step("reading the export")
     read_start = time.monotonic()
     readers = [(claude_export.read, p, "claude_export") for p in args.claude_export]
+    readers += [(chatgpt_export.read, p, "chatgpt_export") for p in args.chatgpt_export]
     readers += [(device_bundle.read, p, "device_bundles") for p in args.device_bundles]
     if args.claude_api_dump:
         readers += [(claude_api_dump.read, p, "claude_api") for p in args.claude_api_dump]
@@ -343,7 +392,7 @@ def _removed_option(argv: list) -> str | None:
 def _input_mb(args) -> str:
     """The size of the inputs in MB, for the out-of-memory message."""
     total = 0
-    for path in [*args.claude_export, *args.device_bundles, *args.claude_api_dump]:
+    for path in [*args.claude_export, *args.chatgpt_export, *args.device_bundles, *args.claude_api_dump]:
         try:
             if os.path.isfile(path):
                 total += os.path.getsize(path)
