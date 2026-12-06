@@ -146,6 +146,7 @@ def fetch(client: Client, out_dir: str, since_days: int | None = None, max_chats
         datetime.timezone.utc).isoformat(timespec="seconds"), "since": since, "chats": 0, "chats_deleted": 0,
         "sessions": 0, "notes": []}
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    os.chmod(out_dir, 0o700)  # also a folder that was there: the dump holds prompt text (design §12)
 
     users: dict[str, str] = {}
     try:

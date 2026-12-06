@@ -31,6 +31,7 @@ API_VERSION = "2026-10-21"
 API_KEY = "sk-ant-" + "api01-" + "SyntheticE2eKey" + "-not-a-real-key-0000"
 BASE_TIME = 1_790_812_800  # 2026-10-01T00:00:00Z
 SPLIT_AT = 100             # a ChatGPT export with this many conversations or more is split into files of 100
+EDIT_EVERY = 10            # conversation 0, 10, 20, …: the user edited the first prompt (ChatGPT side branch)
 
 ALNUM = string.ascii_letters + string.digits
 UPPER_DIGITS = string.ascii_uppercase + string.digits
@@ -64,6 +65,7 @@ class Message:
     role: str      # user | assistant | tool
     text: str
     tool: str = ""  # role tool: the tool name
+    side: bool = False  # the first version of an edited prompt: a side branch in ChatGPT, in order elsewhere
 
 
 @dataclass
@@ -88,6 +90,11 @@ class World:
     @property
     def user_messages(self) -> int:
         return sum(1 for c in self.conversations for m in c.messages if m.role == "user")
+
+    def role_counts(self) -> Counter:
+        """The records each reader must give: one for each message, by `Record.role`."""
+        names = {"user": "user", "assistant": "assistant", "tool": "tool_result"}
+        return Counter(names[m.role] for c in self.conversations for m in c.messages)
 
 
 # --- planted items ---------------------------------------------------------------------------------------------
@@ -249,6 +256,8 @@ def make_world(seed: int = 7, size: int = 40) -> World:
         for turn in range(turns):
             conv.messages.append(Message("user", rng.choice(FILLER_USER)))
             conv.messages.append(Message("assistant", rng.choice(FILLER_ASSISTANT)))
+        edited = i % EDIT_EVERY == 0
+        side_text = rng.choice(FILLER_USER)
         for rule_id in to_plant:
             text, value = _plant(rng, rule_id)
             category, role, _ = PLANTS[rule_id]
@@ -258,9 +267,14 @@ def make_world(seed: int = 7, size: int = 40) -> World:
             if role == "tool":
                 conv.messages.append(Message("tool", text, tool="crm_lookup"))
                 conv.messages.append(Message("assistant", rng.choice(FILLER_ASSISTANT)))
+            elif edited:  # the user pasted it, then edited the prompt: only the side branch holds it
+                side_text = text
             else:
                 at = 2 * rng.randrange(turns)  # replace the text of one user turn
                 conv.messages[at] = Message("user", text)
+        if edited:
+            conv.messages[:0] = [Message("user", side_text, side=True),
+                                 Message("assistant", rng.choice(FILLER_ASSISTANT), side=True)]
         conversations.append(conv)
     return World(seed, users, conversations, set(plants), planted, plants=plants)
 
@@ -318,10 +332,13 @@ def write_claude_export(world: World, dest: str, as_zip: bool = True) -> str:
 
 
 def _chatgpt_conversation(conv: Conversation, first: bool) -> dict:
-    """One conversation as a `mapping` chain: a root with no message, a system message, then the messages."""
+    """One conversation as a `mapping` tree: a root with no message, a system message, then the messages.
+
+    Side messages (an edited prompt and its answer) hang from the system message beside the main chain;
+    `current_node` is the end of the main chain, so only a reader of every branch sees them."""
     root = f"{conv.id}-root"
     nodes = {root: {"id": root, "parent": None, "children": [], "message": None}}
-    entries = [("system", "", {"content_type": "text", "parts": ["You are ChatGPT."]})]
+    entries = [("system", "", {"content_type": "text", "parts": ["You are ChatGPT."]}, False)]
     for j, m in enumerate(conv.messages):
         if m.role == "user" and first and j == 0:  # one image part beside the text: the image is not read
             content = {"content_type": "multimodal_text", "parts": [
@@ -331,21 +348,22 @@ def _chatgpt_conversation(conv: Conversation, first: bool) -> dict:
             content = {"content_type": "execution_output", "text": m.text}
         else:
             content = {"content_type": "text", "parts": [m.text]}
-        entries.append((m.role, m.tool, content))
+        entries.append((m.role, m.tool, content, m.side))
         if m.role == "assistant" and first and j == 1:  # reasoning that the reader counts, not reads
-            entries.append(("assistant", "", {"content_type": "thoughts", "thoughts": [{"summary": "s"}]}))
-    parent = root
-    for j, (role, name, content) in enumerate(entries):
+            entries.append(("assistant", "", {"content_type": "thoughts", "thoughts": [{"summary": "s"}]}, m.side))
+    tips = {False: root, True: f"{conv.id}-n0"}  # the ends of the main chain and of the side branch
+    for j, (role, name, content, side) in enumerate(entries):
         node = f"{conv.id}-n{j}"
+        parent = tips[side]
         nodes[parent]["children"].append(node)
         nodes[node] = {"id": node, "parent": parent, "children": [], "message": {
             "id": node, "author": {"role": role, "name": name or None, "metadata": {}},
             "create_time": conv.created + 10 * j, "update_time": None, "content": content,
             "status": "finished_successfully", "end_turn": True, "weight": 1.0, "metadata": {},
             "recipient": "all", "channel": None}}
-        parent = node
+        tips[side] = node
     return {"id": conv.id, "conversation_id": conv.id, "title": conv.title, "create_time": conv.created,
-            "update_time": conv.created + 600, "current_node": parent, "default_model_slug": "gpt-4o",
+            "update_time": conv.created + 600, "current_node": tips[False], "default_model_slug": "gpt-4o",
             "mapping": nodes}
 
 

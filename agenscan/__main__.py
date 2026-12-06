@@ -103,10 +103,37 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+FETCH_STAGE = "fetching from the Compliance API"
+
+
+def _fetch_usage_error(out: str, since_days, max_chats) -> str | None:
+    """The error line when the fetch options or the dump folder cannot be used, else None. No request is made.
+
+    The dump folder must be new or empty (design §12): an old dump in it would mix old chats into the report."""
+    for flag, value in (("--since-days", since_days), ("--max-chats", max_chats)):
+        if value is not None and value < 1:
+            return f"error: {flag} must be 1 or more."
+    if not os.path.lexists(out):
+        return None
+    if not os.path.isdir(out):
+        return f"error: {out} is not a folder. Give a new folder."
+    try:
+        if os.listdir(out):
+            return f"error: {out} is not empty. Give a new folder, or scan it with --claude-api-dump."
+    except OSError as exc:
+        return f"error: cannot read {out}: {exc.strerror or exc}"
+    return None
+
+
 def _fetch_claude(out: str, since_days, max_chats, sessions: bool, error_code: int, base_url=None) -> dict | int:
     """Read the Compliance API into `out`: the manifest, or an exit code after the error line.
 
-    No key: 2. A fetch error: `error_code` (3 for `fetch-claude`, 2 for `scan --fetch-claude`, design §12)."""
+    Usage errors (no key, a non-empty folder, a limit under 1): 2, before any request (design §4.7).
+    A fetch error: `error_code` (3 for `fetch-claude`, 2 for `scan --fetch-claude`, design §12)."""
+    problem = _fetch_usage_error(out, since_days, max_chats)
+    if problem:
+        _err(problem)
+        return 2
     from . import claude_api  # loaded only to fetch: a scan without it imports no network module
 
     key = os.environ.get(claude_api.KEY_ENV, "").strip()
@@ -129,7 +156,11 @@ def _fetch_claude(out: str, since_days, max_chats, sessions: bool, error_code: i
 
 
 def _fetch(args) -> int:
-    manifest = _fetch_claude(args.out, args.since_days, args.max_chats, not args.no_sessions, 3, args.base_url)
+    try:
+        manifest = _fetch_claude(args.out, args.since_days, args.max_chats, not args.no_sessions, 3, args.base_url)
+    except KeyboardInterrupt:
+        _err(f"interrupted: {args.out} holds a partial fetch. Fetch again into a new folder.")
+        return 130
     if isinstance(manifest, int):
         return manifest
     print(f"fetched {manifest['chats']} chats and {manifest['sessions']} sessions into {args.out} "
@@ -140,8 +171,13 @@ def _fetch(args) -> int:
 def _fetch_stage(args, run) -> int | None:
     """Stage 1 of `scan --fetch-claude`: fetch into DIR, outside the egress guard. None: go on to the scan.
 
+    The cheap checks of the scan run first, so that a long fetch does not end in a usage error.
     A fetch error stops before the scan (exit 2). DIR stays: it can be scanned again with --claude-api-dump."""
-    run.step("fetching from the Compliance API")
+    problem = _model_usage_error(args, precheck=True) or _report_folder_error(args.out)
+    if problem:
+        _err(problem)
+        return 2
+    run.step(FETCH_STAGE)
     try:
         manifest = _fetch_claude(args.fetch_claude, args.since_days, args.max_chats, not args.no_sessions, 2)
     except OSError as exc:
@@ -150,7 +186,22 @@ def _fetch_stage(args, run) -> int | None:
     if isinstance(manifest, int):
         return manifest
     _err(f"fetched {manifest['chats']} chats into {args.fetch_claude}")
+    run.fetched = args.fetch_claude
+    run.step("reading the export")
     args.claude_api_dump.append(args.fetch_claude)
+    return None
+
+
+def _report_folder_error(out: str) -> str | None:
+    """Can the report folder be made or written? Checked without making it (no folder after a fetch error)."""
+    path = os.path.abspath(out)
+    target = path
+    while not os.path.lexists(target) and os.path.dirname(target) != target:
+        target = os.path.dirname(target)
+    if not os.path.isdir(target):
+        return f"error: cannot write to the report folder {out}: {target} is not a folder"
+    if not os.access(target, os.W_OK | os.X_OK):
+        return f"error: cannot write to the report folder {out}: {target} is not writable"
     return None
 
 
@@ -189,6 +240,7 @@ class _Run:
         self.stage = "reading the export"
         self.model_step = False         # the local model works in this step: out of memory names --model off
         self.guarded = False            # this run entered egress.guard(): a set egress.tripped is its own
+        self.fetched = None             # --fetch-claude: the dump folder, once the fetch ended
 
     def step(self, stage: str, model_step: bool = False) -> None:
         self.stage, self.model_step = stage, model_step
@@ -198,17 +250,33 @@ def _err(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def _choose_model(args, run: _Run):
-    """(classifier, model_reason) or an exit code (design §4.7). With --model off nothing of the model runs."""
+def _model_usage_error(args, precheck: bool = False) -> str | None:
+    """The error line for model options that cannot work, else None. No numpy import and no load.
+
+    `precheck` (before a fetch) also finds a model that is not installed: `--model on` with no `agenscan_model`,
+    or a `--model-dir` that is not a folder. Without it, load() finds them, with the same exit code."""
     if args.model == "off":
-        if args.model_dir is not None:
-            _err("error: --model-dir needs the local model. Remove --model off.")
-            return 2
-        return None, "off"
+        return "error: --model-dir needs the local model. Remove --model off." if args.model_dir is not None else None
     if classifier.PINNED_MANIFEST is None:  # a release without the model never looks for one
         if args.model == "on" or args.model_dir is not None:
-            _err("error: this release has no local model. Use --model off.")
-            return 2
+            return "error: this release has no local model. Use --model off."
+        return None
+    if precheck and args.model_dir is not None and not os.path.isdir(args.model_dir):
+        return f"error: the local model folder {args.model_dir} is not a folder. Check --model-dir, or use --model off."
+    if precheck and args.model == "on" and not classifier.installed(args.model_dir):
+        return f"error: the local model is not installed. {_install_it(_install_hint())}. Or use --model off."
+    return None
+
+
+def _choose_model(args, run: _Run):
+    """(classifier, model_reason) or an exit code (design §4.7). With --model off nothing of the model runs."""
+    problem = _model_usage_error(args)
+    if problem:
+        _err(problem)
+        return 2
+    if args.model == "off":
+        return None, "off"
+    if classifier.PINNED_MANIFEST is None:  # a release without the model never looks for one
         _err(f"this release has no local model: {MODEL_ONLY} categories not scanned, {RULES_ONLY} rules only.")
         return None, "no_model_in_release"
     hint = _install_hint()
@@ -604,31 +672,48 @@ def main(argv=None) -> int:
             return 2
     if args.command == "scan":
         run = _Run(args)
-        try:
-            code = _scan(args, run)
-        except egress.Blocked as exc:
-            return _blocked(*(egress.tripped or (exc.event, exc.module, egress.model_started)))
-        except egress.GuardError as exc:
-            _err(f"error: the egress guard cannot start: {exc}. The scan did not read the input. Remove that "
-                 "audit hook (sitecustomize or a .pth file), or use another Python.")
-            return 2
-        except KeyboardInterrupt:
-            print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
-            code = 130
-        except MemoryError:
-            off = " Or use --model off." if run.model_step else ""
-            _err(f"error: out of memory while {run.stage} ({_input_mb(args)}). Use a machine with more RAM.{off}")
-            code = 2
-        except Exception as exc:
-            _bug(exc, run)
-            code = 1
-        except BaseException:  # SystemExit and the like: a trip that code swallowed before it still wins
-            if run.guarded and egress.tripped is not None:
-                return _blocked(*egress.tripped)
-            raise
-        if run.guarded and egress.tripped is not None:  # code caught the Blocked: the trip still wins
-            return _blocked(*egress.tripped)
+        code = _scan_command(args, run)
+        if code and run.fetched:  # the fetch ended; a later step failed
+            _err(f"note: {run.fetched} stays and holds the fetched chats. Scan it again with "
+                 f"--claude-api-dump {run.fetched}.")
         return code
+    return _other_command(args)
+
+
+def _scan_command(args, run: _Run) -> int:
+    """`scan` with its exit map (design §4.7)."""
+    try:
+        code = _scan(args, run)
+    except egress.Blocked as exc:
+        return _blocked(*(egress.tripped or (exc.event, exc.module, egress.model_started)))
+    except egress.GuardError as exc:
+        _err(f"error: the egress guard cannot start: {exc}. The scan did not read the input. Remove that "
+             "audit hook (sitecustomize or a .pth file), or use another Python.")
+        return 2
+    except KeyboardInterrupt:
+        if run.stage == FETCH_STAGE:
+            _err(f"interrupted: no report was written. {args.fetch_claude} holds a partial fetch. "
+                 "Fetch again into a new folder.")
+        else:
+            print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
+        code = 130
+    except MemoryError:
+        off = " Or use --model off." if run.model_step else ""
+        _err(f"error: out of memory while {run.stage} ({_input_mb(args)}). Use a machine with more RAM.{off}")
+        code = 2
+    except Exception as exc:
+        _bug(exc, run)
+        code = 1
+    except BaseException:  # SystemExit and the like: a trip that code swallowed before it still wins
+        if run.guarded and egress.tripped is not None:
+            return _blocked(*egress.tripped)
+        raise
+    if run.guarded and egress.tripped is not None:  # code caught the Blocked: the trip still wins
+        return _blocked(*egress.tripped)
+    return code
+
+
+def _other_command(args) -> int:
     if args.command == "inspect":
         try:
             print(shape.describe(args.path))

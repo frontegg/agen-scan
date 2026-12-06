@@ -181,31 +181,42 @@ export ANTHROPIC_COMPLIANCE_ACCESS_KEY=...       # read from the environment onl
 agen-scan scan --fetch-claude ./input/claude-api --since-days 90 --out ./agen-scan-report
 ```
 
-1. It reads the chats (and the Claude Code and Cowork sessions) from the
+1. It checks the options first: the key, the model options and the report
+   folder. `./input/claude-api` must be a new or an empty folder: a folder with
+   an older dump stops with exit 2 (`error: ./input/claude-api is not empty. …`),
+   because old chats would mix into the new report. Nothing is deleted.
+2. It reads the chats (and the Claude Code and Cowork sessions) from the
    Compliance API into `./input/claude-api`, outside the egress guard. It
    prints `fetched <N> chats into ./input/claude-api`.
-2. It scans that folder as `--claude-api-dump`, inside the egress guard, with no
+3. It scans that folder as `--claude-api-dump`, inside the egress guard, with no
    network.
 
 A fetch error (for example a wrong key: `error: HTTP 401: <message>
-(request-id <id>)`) stops with exit 2 before the scan: no report. `--since-days N`,
-`--max-chats N` and `--no-sessions` limit the fetch; they need `--fetch-claude`
-(exit 2 without it). It can be combined with the other inputs.
+(request-id <id>)`) stops with exit 2 before the scan: no report. `--since-days N`
+and `--max-chats N` (1 or more) and `--no-sessions` limit the fetch; they need
+`--fetch-claude` (exit 2 without it). It can be combined with the other inputs.
+When a step after the fetch fails, the folder stays: scan it again with
+`--claude-api-dump`. Ctrl-C during the fetch leaves a partial folder and no
+report: fetch again into a new folder.
 
-The same in two steps:
+The same in two steps, into another new folder:
 
 ```sh
-agen-scan fetch-claude --out ./input/claude-api --since-days 90
-agen-scan scan --claude-api-dump ./input/claude-api --out ./agen-scan-report
+agen-scan fetch-claude --out ./input/claude-api-dump --since-days 90
+agen-scan scan --claude-api-dump ./input/claude-api-dump --out ./agen-scan-report
 ```
+
+`fetch-claude` has the same folder rule. A usage error (no key, a folder that is
+not empty, a limit under 1) gives exit 2; a fetch error gives exit 3.
 
 The fetch talks to `api.anthropic.com` only and runs no model. It sends
 `x-api-key` and `anthropic-version` on every call. On 429 it waits `retry-after`
-and asks for the same page again; it retries a 500 only with
+(at most 120 seconds; without it, the back-off) and asks for the same page again; it retries a 500 only with
 `x-should-retry: true`, and 502, 503, 504 and 529 with a back-off from 1 to 60
 seconds; other errors stop it. The scan does not need the internet.
-`./input/claude-api` (mode 0700) holds prompt text. It stays after the scan, so
-you can scan it again with no network: delete it when you are done. The fetch
+The fetch sets the folder to mode 0700 (also an empty folder that was there) and
+writes each file with mode 0600: the folder holds prompt text. It stays after
+the scan, so you can scan it again with no network: delete it when you are done. The fetch
 was tested against a mock server only, not against a live organization.
 
 ### Input 3: ChatGPT data export
@@ -219,7 +230,7 @@ agen-scan scan --chatgpt-export /path/to/chatgpt-export.zip --out ./agen-scan-re
 ```
 
 - It reads `conversations.json`, or `conversations-000.json`,
-  `conversations-001.json`, … in name order, and `user.json` for the owner
+  `conversations-001.json`, … in number order (`-2` before `-10`), and `user.json` for the owner
   (`email`, else `id`, else `chatgpt user`). A ZIP file or the unpacked folder.
 - It reads every message of each chat, also the first version of an edited
   prompt: that version also left the computer.
@@ -276,6 +287,20 @@ docker compose run --rm inspect /input/export.zip
 On Linux, set `AGEN_SCAN_UID` and `AGEN_SCAN_GID` to your user, so that the
 container can write the report. `./agen-scan` sets them for you.
 
+Claude Enterprise: the `fetch` service reads the Compliance API (it needs the
+internet). Each run writes to a new folder, `./input/claude-api-<UTC date-time>`,
+because a fetch writes only into a new or empty folder. It prints that folder:
+scan it as `/input/<folder>`.
+
+```sh
+export ANTHROPIC_COMPLIANCE_ACCESS_KEY=...
+docker compose --profile api run --rm fetch --since-days 90
+#   fetched N chats and M sessions into /input/claude-api-20261206T120000Z (R requests)
+docker compose run --rm scan --claude-api-dump /input/claude-api-20261206T120000Z
+```
+
+Add `--out /input/NAME` after `fetch` to choose the folder yourself.
+
 ## Local model
 
 The local model is a small text classifier (`agenscan-model`, base model
@@ -323,7 +348,7 @@ applies.
 | `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. |
 | `--forensic` | Also write the forensic lab. See below. Not with `--pseudonymize-users`. |
 | `--isolate` | Run the scan with no network at the OS level, in addition to the egress guard. Linux: the scan runs again under `unshare -rn`. macOS: under `sandbox-exec -p '(version 1)(allow default)(deny network*)'`. Ubuntu 23.10 and later block this by default; allow it with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or use airplane mode. Other systems, or a tool that fails (for example, user namespaces are off): exit 2 with `error: --isolate is not available on this system. Use airplane mode.` The exit code and output of the scan pass through. |
-| `--since-days N`, `--max-chats N`, `--no-sessions` | Limit the fetch of `--fetch-claude`. Exit 2 without `--fetch-claude`. |
+| `--since-days N`, `--max-chats N`, `--no-sessions` | Limit the fetch of `--fetch-claude`. N is 1 or more. Exit 2 without `--fetch-claude`. |
 | `AGEN_SCAN_PYTHON` | The Python that `./agen-scan` uses. Default `python3`. Python 3.11 or later. |
 | `AGEN_SCAN_DEBUG=1` | Print the full traceback of an unexpected error. It can hold prompt text: use it only on your own machine. |
 
@@ -343,13 +368,14 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 | Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` When a file could not be read, the size is `at least <size> MB (some files could not be read)`. |
 | The report cannot be written | 2 | `error: cannot write <path>: <reason>` |
 | `fetch-claude` or `--fetch-claude` cannot write the dump | 2 | `error: cannot write <path>: <reason>` |
-| `--fetch-claude`: no key, or a fetch error | 2 | `error: set ANTHROPIC_COMPLIANCE_ACCESS_KEY. …` or `error: HTTP <status>: <message> (request-id <id>)`. No scan, no report. |
+| `--fetch-claude`: no key, a folder that is not empty, a limit under 1, or a fetch error | 2 | `error: set ANTHROPIC_COMPLIANCE_ACCESS_KEY. …`, `error: <DIR> is not empty. …`, `error: <option> must be 1 or more.` or `error: HTTP <status>: <message> (request-id <id>)`. No scan, no report. |
 | `--since-days`, `--max-chats` or `--no-sessions` without `--fetch-claude` | 2 | `error: <option> needs --fetch-claude.` |
+| `--fetch-claude`, a failure after the fetch | its code | The error, then `note: <DIR> stays and holds the fetched chats. Scan it again with --claude-api-dump <DIR>.` |
 | Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |
 | The egress guard cannot start (another audit hook in this Python refused it) | 2 | `error: the egress guard cannot start: …` The scan does not read the input. No report. |
 | A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model started to load, also `Use --model off to scan with the rules only.` No report. |
 | `--isolate` not available on this system | 2 | `error: --isolate is not available on this system. Use airplane mode.` The scan does not run. |
-| Ctrl-C | 130 | No report. |
+| Ctrl-C | 130 | No report. During the fetch of `--fetch-claude`: `interrupted: no report was written. <DIR> holds a partial fetch. …` |
 
 Every exit-2 message about the local model names `--model off`. Exit 4 wins
 over the other codes: when code caught a blocked call and the scan then stopped

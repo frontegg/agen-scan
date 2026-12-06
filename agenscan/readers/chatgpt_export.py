@@ -1,8 +1,8 @@
 """Reader for a ChatGPT data export (ZIP or folder), from a personal or an Edu account.
 
 The user asks for the export in the ChatGPT settings and gets a ZIP link by email. A Business or Enterprise
-workspace cannot export. This reader reads `conversations.json`, or `conversations-<n>.json` in name order,
-and `user.json` for the owner.
+workspace cannot export. This reader reads `conversations.json`, or `conversations-<n>.json` in number order
+(`-2` before `-10`), and `user.json` for the owner.
 
 OpenAI publishes no schema. The field names come from open-source parsers (research: the `sources-research.md`
 panel note, section 1). The reader reads every node of `mapping` that has a message, on every branch: an
@@ -28,7 +28,7 @@ USER_FILE = "user.json"
 ROLES = {"user": USER, "assistant": ASSISTANT, "tool": TOOL_RESULT}
 # Content types known from the parsers that hold no text this reader reads: counted in `skipped`.
 NOT_READ = frozenset({"thoughts", "reasoning_recap", "tether_quote", "tether_browsing_display", "sonic_webpage",
-                      "system_error", "computer_output", "user_editable_context", "model_editable_context"})
+                      "system_error", "computer_output", "user_editable_context"})
 KNOWN_PARTS = frozenset({"image_asset_pointer"})
 MAX_KEYS = 20
 
@@ -36,6 +36,12 @@ MAX_KEYS = 20
 def _label(value: Any) -> str:
     """A short label for a stats key. The values come from the file."""
     return str(value)[:40]
+
+
+def _order(name: str) -> tuple:
+    """`conversations.json` first, then `conversations-<n>.json` by the number n (padded or not)."""
+    number = re.match(r"conversations-(\d+)\.json$", name)
+    return (1, int(number.group(1))) if number else (0, 0)
 
 
 def _parse(name: str, data: bytes) -> Any:
@@ -54,7 +60,7 @@ def _load(path: str) -> tuple[list[tuple[str, Any]], Any, bool]:
         for root, dirs, names in os.walk(path):
             dirs.sort()
             found.extend(os.path.join(root, n) for n in names if CONVERSATIONS.match(n) or n == USER_FILE)
-        for full in sorted(found, key=lambda f: (os.path.basename(f), f)):
+        for full in sorted(found, key=lambda f: (_order(os.path.basename(f)), f)):
             with open(full, "rb") as fh:
                 data = _parse(f"{path}: {os.path.basename(full)}", fh.read())
             if os.path.basename(full) == USER_FILE:
@@ -67,7 +73,7 @@ def _load(path: str) -> tuple[list[tuple[str, Any]], Any, bool]:
         raise InputError(f"{path}: not a folder and not a ZIP file")
     with zipfile.ZipFile(path) as zf:
         members = [i for i in zf.infolist() if not i.is_dir()]
-        for info in sorted(members, key=lambda i: (os.path.basename(i.filename), i.filename)):
+        for info in sorted(members, key=lambda i: (_order(os.path.basename(i.filename)), i.filename)):
             base = os.path.basename(info.filename)
             if not (CONVERSATIONS.match(base) or base == USER_FILE):
                 continue
@@ -213,10 +219,14 @@ def _parts(parts: Any, stats: ReadStats) -> str:
     for part in parts:
         if isinstance(part, str):
             texts.append(part)
-        elif isinstance(part, dict) and part.get("content_type") in KNOWN_PARTS:
-            stats.skipped[f"part:{part['content_type']}"] += 1
         elif isinstance(part, dict):
-            stats.unrecognized[f"part:{_label(part.get('content_type'))}"] += 1
+            kind = part.get("content_type")
+            if not isinstance(kind, str):  # a list or an object cannot be a set member: count its type
+                stats.unrecognized[f"part:{type(kind).__name__}"] += 1
+            elif kind in KNOWN_PARTS:
+                stats.skipped[f"part:{kind}"] += 1
+            else:
+                stats.unrecognized[f"part:{_label(kind)}"] += 1
         else:
             stats.unrecognized[f"part:{type(part).__name__}"] += 1
     return "\n".join(t for t in texts if t)
