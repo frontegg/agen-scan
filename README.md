@@ -198,6 +198,9 @@ and `--max-chats N` (1 or more) and `--no-sessions` limit the fetch; they need
 When a step after the fetch fails, the folder stays: scan it again with
 `--claude-api-dump`. Ctrl-C during the fetch leaves a partial folder and no
 report: fetch again into a new folder.
+With `--isolate`, it first checks that isolation works (else exit 2, nothing is
+fetched), fetches with the network, and then scans the folder in the isolated
+process.
 
 The same in two steps, into another new folder:
 
@@ -478,18 +481,20 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   guard. This also covers native code that the guard does not see. It never
   runs without isolation: if the tool is missing or fails, the scan stops
   with exit 2. The new process runs the same Python with `-P` and the same
-  command line. It imports agenscan from the same folder as the parent: when
-  that folder is not a site-packages folder (a clone), it comes first on
-  `PYTHONPATH`; an installed agenscan is found on the normal path. `-P` keeps
-  the current folder off the import path. On Ctrl-C the parent waits for the
-  new process to remove its temp files. The parent sets `AGEN_SCAN_ISOLATED`
-  to its own pid, and the new process accepts it only when it equals its
-  parent pid. The marker is not trusted alone: it only stops a second start.
-  Before the scan, the new process proves that it is isolated, else it
-  exits 2. Linux: `/proc/self/net/dev` lists only `lo`. macOS: a connection
-  to a loopback listener in the same process fails with "Operation not
-  permitted". Other systems: no proof, so exit 2. A marker set by hand
-  therefore cannot start a scan with the network on.
+  command line (with `--fetch-claude DIR`, the parent fetches first and the
+  new process gets `--claude-api-dump DIR` without the fetch options). It
+  imports agenscan from the same folder as the parent: when that folder is
+  not a site-packages folder (a clone), it comes first on `PYTHONPATH`; an
+  installed agenscan is found on the normal path. `-P` keeps the current
+  folder off the import path. On Ctrl-C the parent waits for the new process
+  to remove its temp files. The parent sets `AGEN_SCAN_ISOLATED` to its own
+  pid, and the new process accepts it only when it equals its parent pid.
+  The marker is not trusted alone: it only stops a second start. Before the
+  scan, the new process proves that it is isolated, else it exits 2. Linux:
+  `/proc/self/net/dev` lists only `lo`. macOS: a connection to a loopback
+  listener in the same process fails with "Operation not permitted". Other
+  systems: no proof, so exit 2. A marker set by hand therefore cannot start
+  a scan with the network on.
 - **What the guard is not.** It stops accidental network and process calls from
   Python code: agenscan, its readers and the Python code of numpy. It is not a
   barrier against malicious code in the same process. `ctypes` calls, native

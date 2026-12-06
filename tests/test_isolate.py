@@ -313,6 +313,76 @@ class SmokeRuleTest(unittest.TestCase):
         self.assertEqual(self.outcome(True, ["unshare", "-rn"], 0)[0], "pass")
 
 
+MANIFEST = {"chats": 3, "sessions": 0, "requests": 5, "notes": []}
+# `--fetch` and `--max` are argparse abbreviations of `--fetch-claude` and `--max-chats`.
+FETCH_ARGV = ["scan", "--fetch=D", "--since-days", "30", "--isolate", "--no-sessions", "--max", "2",
+              "--model", "off", "--out", "o"]
+
+
+class FetchIsolateTest(unittest.TestCase):
+    """`scan --isolate --fetch-claude DIR`: the parent fetches, then the isolated child scans DIR."""
+
+    def run_main(self, which, run_results, fetch_result):
+        events = []
+
+        def run(cmd, **kwargs):
+            events.append(("run", cmd))
+            return run_results.pop(0)
+
+        def popen(cmd, **kwargs):
+            events.append(("child", cmd))
+            return mock.Mock(wait=mock.Mock(return_value=run_results.pop(0).returncode))
+
+        def fetch(out, since_days, max_chats, sessions, error_code, base_url=None):
+            events.append(("fetch", (out, since_days, max_chats, sessions, error_code)))
+            return fetch_result
+
+        err = io.StringIO()
+        clean = {k: v for k, v in os.environ.items() if k != cli.ISOLATED_ENV}
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch("shutil.which", side_effect=lambda n: which.get(n)), \
+                mock.patch("subprocess.run", side_effect=run), \
+                mock.patch("subprocess.Popen", side_effect=popen), \
+                mock.patch.object(cli, "_fetch_claude", side_effect=fetch), \
+                mock.patch.object(cli, "_guarded_scan", side_effect=AssertionError("the parent scanned")), \
+                mock.patch.dict(os.environ, clean, clear=True), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(list(FETCH_ARGV))
+        return code, err.getvalue(), events
+
+    def test_parent_fetches_then_runs_the_child_with_the_dump(self):
+        code, err, events = self.run_main({"unshare": "/bin/unshare"}, [OK, mock.Mock(returncode=0)], MANIFEST)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([kind for kind, _ in events], ["run", "fetch", "child"])  # probe, fetch, child
+        self.assertEqual(events[1][1], ("D", 30, 2, False, 2))
+        self.assertEqual(events[2][1], ["unshare", "-rn", sys.executable, "-P", "-m", "agenscan", "scan", "--isolate",
+                                        "--model", "off", "--out", "o", "--claude-api-dump", "D"])
+        self.assertIn("fetched 3 chats into D", err)
+
+    def test_isolation_not_available_fetches_nothing(self):
+        code, err, events = self.run_main({}, [], MANIFEST)
+        self.assertEqual((code, err, events), (2, cli.UNAVAILABLE + "\n", []))
+        code, err, events = self.run_main({"unshare": "/bin/unshare"}, [mock.Mock(returncode=1)], MANIFEST)
+        self.assertEqual((code, [kind for kind, _ in events]), (2, ["run"]))  # the probe failed: no fetch
+        self.assertIn("--isolate is not available", err)
+
+    def test_fetch_error_runs_no_child(self):
+        code, _, events = self.run_main({"unshare": "/bin/unshare"}, [OK], 2)
+        self.assertEqual((code, [kind for kind, _ in events]), (2, ["run", "fetch"]))
+
+    def test_child_failure_says_the_dump_stays(self):
+        code, err, _ = self.run_main({"unshare": "/bin/unshare"}, [OK, mock.Mock(returncode=4)], MANIFEST)
+        self.assertEqual(code, 4)
+        self.assertIn("note: D stays and holds the fetched chats. Scan it again with --claude-api-dump D.", err)
+
+    def test_child_argv_keeps_other_options(self):
+        parser = cli._parser()
+        argv = ["scan", "--claude-export", "a.zip", "--fetch-claude", "D", "--max-chats=4", "--forensic",
+                "--since", "9", "--out", "o"]
+        self.assertEqual(cli._child_argv(argv, parser.scan_parser, "D"),
+                         ["scan", "--claude-export", "a.zip", "--forensic", "--out", "o", "--claude-api-dump", "D"])
+
+
 @unittest.skipUnless(os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1", "set AGEN_SCAN_ISOLATE_SMOKE=1 to run")
 class RealIsolationTest(unittest.TestCase):
     """The real tool, no mocks. CI sets the variable on Linux and macOS."""
