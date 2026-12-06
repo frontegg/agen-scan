@@ -8,6 +8,7 @@
 # and no Docker. It uses AGEN_SCAN_PYTHON (default: python3), Python 3.11 or
 # later. The local model runs when numpy and agenscan-model are installed for
 # that Python (README.md, "Local model"); else the scan uses the rules only.
+# `-P`: the folder you run this from is not on sys.path, so files there are not imported.
 set -eu
 [ $# -ge 1 ] || { echo "usage: ./agen-scan MANIFEST.json [scan options]" >&2; exit 2; }
 MANIFEST=$1; shift
@@ -26,8 +27,8 @@ export AGEN_SCAN_UID="${AGEN_SCAN_UID:-$(id -u)}" AGEN_SCAN_GID="${AGEN_SCAN_GID
 mkdir -p "$AGEN_SCAN_INPUT" "$AGEN_SCAN_REPORT"
 
 echo "agen-scan: input $AGEN_SCAN_INPUT, report $AGEN_SCAN_REPORT" >&2
-PYTHONPATH="$HERE" "$PY" -m agenscan fetch-export "$MANIFEST" --out "$AGEN_SCAN_INPUT/export"
+PYTHONPATH="$HERE" "$PY" -P -m agenscan fetch-export "$MANIFEST" --out "$AGEN_SCAN_INPUT/export"
 
 echo "[3/3] scan on this computer" >&2
-PYTHONPATH="$HERE" "$PY" -m agenscan scan --claude-export "$AGEN_SCAN_INPUT/export" --out "$AGEN_SCAN_REPORT" "$@"
+PYTHONPATH="$HERE" "$PY" -P -m agenscan scan --claude-export "$AGEN_SCAN_INPUT/export" --out "$AGEN_SCAN_REPORT" "$@"
 echo "report: $AGEN_SCAN_REPORT/report.html" >&2

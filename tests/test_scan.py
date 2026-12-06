@@ -1435,6 +1435,31 @@ class WrapperTest(unittest.TestCase):
                 calls = fh.read()
             self.assertNotIn("-m agenscan", calls)
 
+    def test_wrapper_runs_agenscan_with_safe_path(self):
+        # -P: the folder the user runs ./agen-scan from is not put on sys.path, so a planted agenscan/ or
+        # numpy/ there is not imported. Every line that starts agenscan uses it.
+        with open(ROOT / "agen-scan", encoding="utf-8") as fh:
+            starts = [line for line in fh if "-m agenscan" in line and not line.lstrip().startswith("#")]
+        self.assertGreaterEqual(len(starts), 2)
+        for line in starts:
+            self.assertIn('"$PY" -P -m agenscan ', line)
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "calls.log")
+            stub = os.path.join(tmp, "python3.12")
+            with open(stub, "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n')
+            os.chmod(stub, 0o755)
+            manifest = os.path.join(tmp, "manifest.json")
+            env = dict(os.environ, AGEN_SCAN_PYTHON=stub, AGEN_SCAN_INPUT=os.path.join(tmp, "input"),
+                       AGEN_SCAN_REPORT=os.path.join(tmp, "report"))
+            proc = subprocess.run([str(ROOT / "agen-scan"), manifest, "--model", "off"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(log, encoding="utf-8") as fh:
+                calls = [line for line in fh.read().splitlines() if "agenscan" in line]
+        self.assertEqual([c.split()[:4] for c in calls], [["-P", "-m", "agenscan", "fetch-export"],
+                                                          ["-P", "-m", "agenscan", "scan"]])
+
 
 @requires_numpy
 class ModelScanTest(Base):
