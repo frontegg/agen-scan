@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agenscan-model"
+dynamic = ["version"]
+description = "Data-only model files for the AgenScan local model."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = []
+
+[tool.setuptools]
+packages = ["agenscan_model"]
+
+[tool.setuptools.dynamic]
+version = {attr = "agenscan_model.__version__"}
+
+[tool.setuptools.package-data]
+agenscan_model = ["*.json", "*.safetensors", "*.md"]

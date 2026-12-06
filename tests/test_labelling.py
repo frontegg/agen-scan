@@ -12,7 +12,7 @@ from agenscan.readers import claude_export
 from agenscan.remediation import CATEGORY_TITLES
 from agenscan.rules import CATEGORIES
 from tests import fixtures as fx
-from training import guard, label_cli, label_queue, labels
+from training import gate, guard, label_cli, label_queue, labels
 
 TRAINING = Path(__file__).resolve().parent.parent / "training"
 
@@ -178,6 +178,44 @@ class CliTest(unittest.TestCase):
         self.assertEqual(row["labels"], ["hr_data"])
         self.assertEqual(row["text_sha256"], labels.text_sha256(["hello again"]))
         self.assertEqual(row["kinds"], ["flagged:hr_data@0.41"])
+
+    def test_cli_keeps_the_provenance_of_flagged_kinds(self):
+        model_a = {"weights_sha256": "a" * 64, "chunk": {"tokens": 512, "max_chunks": 8, "max_chars": 32768}}
+        model_b = dict(model_a, weights_sha256="b" * 64)
+        new = dict(_row("a", "hello", kinds=["flagged:hr_data@0.41"]),
+                   provenance={"flagged:hr_data@0.41": [model_a]})
+        self.assertEqual(_run_cli([new], self.path, "\n")[0], 1)
+        self.assertEqual(labels.load(self.path)[("claude_export", "a")]["provenance"],
+                         {"flagged:hr_data@0.41": [model_a]})
+        # Already labelled: another queue adds its model to each kind; it never removes one.
+        again = dict(_row("a", "hello", kinds=["flagged:hr_data@0.41", "flagged:hr_data@0.50"]),
+                     provenance={"flagged:hr_data@0.41": [model_b], "flagged:hr_data@0.50": [model_b]})
+        want = {"flagged:hr_data@0.41": [model_a, model_b], "flagged:hr_data@0.50": [model_b]}
+        for _ in range(2):  # the same queue again adds nothing
+            self.assertEqual(_run_cli([again], self.path, "q\n")[0], 0)
+            self.assertEqual(labels.load(self.path)[("claude_export", "a")]["provenance"], want)
+        # A queue row without provenance (a recall row) keeps what is stored.
+        self.assertEqual(_run_cli([_row("a", "hello")], self.path, "q\n")[0], 0)
+        self.assertEqual(labels.load(self.path)[("claude_export", "a")]["provenance"], want)
+
+    def test_overlapping_queues_of_two_models_keep_each_gate(self):
+        kind = "flagged:hr_data@0.41"
+        model_a = {"weights_sha256": "a" * 64, "chunk": {"tokens": 512, "max_chunks": 8, "max_chars": 32768}}
+        model_b = dict(model_a, weights_sha256="b" * 64)
+
+        def queue(model, *ids):
+            return [dict(_row(cid, f"text {cid}", kinds=[kind]), provenance={kind: [model]}) for cid in ids]
+
+        def precision(model):
+            rows = [{"label": "hr_data", "score": 0.9, "gold": "hr_data" in r["labels"], "kinds": r["kinds"],
+                     "provenance": r.get("provenance", {})} for r in labels.load(self.path).values()]
+            return gate.precision(rows, 0.41, model)
+        _run_cli(queue(model_a, "a", "b"), self.path, "6\n\n" + "\n")   # a: hr_data, b: no label
+        before = precision(model_a)
+        self.assertEqual(before, (0.5, 2))
+        _run_cli(queue(model_b, "b", "c", "d"), self.path, "6\n\n" * 2)  # b is not asked again
+        self.assertEqual(precision(model_a), before)
+        self.assertEqual(precision(model_b), (2 / 3, 3))
 
     def test_cli_shows_positives_per_split(self):
         rows = {}

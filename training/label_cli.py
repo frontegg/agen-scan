@@ -74,6 +74,16 @@ def _ask(row: dict, rows: dict, input, output) -> list[str] | None:
             ticked ^= {KEYS[key]}
 
 
+def _merge_provenance(old: dict, new: dict) -> dict:
+    """Add the models of `new` to each flagged kind. Never remove one: the gate of each model that drew the
+    row uses it."""
+    out = {kind: list(models) for kind, models in old.items()}
+    for kind, models in new.items():
+        out.setdefault(kind, [])
+        out[kind] += [m for m in models if m not in out[kind]]
+    return out
+
+
 def run(queue: list[dict], labels_path: str, input=sys.stdin, output=sys.stdout) -> int:
     """Label the queue. Return the count of rows labelled in this run."""
     rows = lb.load(labels_path)
@@ -83,8 +93,9 @@ def run(queue: list[dict], labels_path: str, input=sys.stdin, output=sys.stdout)
         old = rows.get(key)
         if old and old["text_sha256"] == item["text_sha256"]:
             kinds = old["kinds"] + [k for k in item["kinds"] if k not in old["kinds"]]
-            if kinds != old["kinds"]:
-                old["kinds"] = kinds
+            provenance = _merge_provenance(old.get("provenance", {}), item.get("provenance", {}))
+            if kinds != old["kinds"] or provenance != old.get("provenance", {}):
+                old["kinds"], old["provenance"] = kinds, provenance
                 lb.save(labels_path, rows)
             continue
         try:
@@ -96,6 +107,7 @@ def run(queue: list[dict], labels_path: str, input=sys.stdin, output=sys.stdout)
         rows[key] = {"source": item["source"], "conversation_id": item["conversation_id"],
                      "text_sha256": item["text_sha256"], "labels": ticked, "reviewed": True,
                      "kinds": list(item["kinds"]), "found_by": list(item["found_by"]),
+                     "provenance": _merge_provenance({}, item.get("provenance", {})),
                      "split": lb.split_of(*key)}
         lb.save(labels_path, rows)
         done += 1
