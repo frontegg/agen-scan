@@ -159,6 +159,14 @@ class ApiTest(unittest.TestCase):
         first = [c for c in MockApi.calls if c[0] == "/v1/compliance/apps/chats"][0][1]
         self.assertRegex(first["created_at.gte"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
+    def test_max_chats_equal_to_all_chats_is_not_a_limit(self):
+        # The mock org has 2 chats that are not deleted: a limit of 2 reads all of them, so no note.
+        for limit in (2, 3):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as tmp:
+                manifest = claude_api.fetch(self.client(), tmp, max_chats=limit, sessions=False, log=lambda m: None)
+                self.assertEqual(manifest["chats"], 2)
+                self.assertFalse(any("max-chats" in n for n in manifest["notes"]), manifest["notes"])
+
     def test_sessions_not_available_is_a_note(self):
         MockApi.sessions_available = False
         with tempfile.TemporaryDirectory() as tmp:

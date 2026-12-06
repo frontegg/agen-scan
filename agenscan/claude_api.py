@@ -171,13 +171,17 @@ def fetch(client: Client, out_dir: str, since_days: int | None = None, max_chats
     _write(os.path.join(out_dir, "users.json"), users)
 
     params = {"limit": 1000, "order_by": "created_at", "created_at.gte": since}
+    cut = False  # True only when a chat that is not deleted is left out because of --max-chats
     for page in client.cursor_pages("/v1/compliance/apps/chats", params):
         for chat in page.get("data", []):
-            if max_chats is not None and manifest["chats"] >= max_chats:
-                break
+            full = max_chats is not None and manifest["chats"] >= max_chats
             if chat.get("deleted_at"):
-                manifest["chats_deleted"] += 1
+                if not full:
+                    manifest["chats_deleted"] += 1
                 continue
+            if full:
+                cut = True
+                break
             messages, meta = [], chat
             path = f"/v1/compliance/apps/chats/{urllib.parse.quote(chat['id'], safe='')}/messages"
             for mpage in client.cursor_pages(path, {"limit": 1000, "tool_use_input_max_chars": TOOL_BLOCK_LIMIT,
@@ -189,7 +193,7 @@ def fetch(client: Client, out_dir: str, since_days: int | None = None, max_chats
             manifest["chats"] += 1
             if manifest["chats"] % 100 == 0:
                 log(f"fetched {manifest['chats']} chats")
-        if max_chats is not None and manifest["chats"] >= max_chats:
+        if cut:
             manifest["notes"].append(f"stopped at --max-chats {max_chats}")
             break
 
