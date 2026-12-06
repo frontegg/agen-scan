@@ -274,7 +274,7 @@ applies.
 | `--model-dir DIR` | Load the local model from this folder. It turns the model on. Not with `--model off`. |
 | `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. |
 | `--forensic` | Also write the forensic lab. See below. Not with `--pseudonymize-users`. |
-| `--isolate` | Run the scan with no network at the OS level, in addition to the egress guard. Linux: the scan runs again under `unshare -rn`. macOS: under `sandbox-exec -p '(version 1)(allow default)(deny network*)'`. Other systems, or a tool that fails (for example, user namespaces are off): exit 2 with `error: --isolate is not available on this system. Use airplane mode.` The exit code and output of the scan pass through. |
+| `--isolate` | Run the scan with no network at the OS level, in addition to the egress guard. Linux: the scan runs again under `unshare -rn`. macOS: under `sandbox-exec -p '(version 1)(allow default)(deny network*)'`. Ubuntu 23.10 and later block this by default; allow it with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or use airplane mode. Other systems, or a tool that fails (for example, user namespaces are off): exit 2 with `error: --isolate is not available on this system. Use airplane mode.` The exit code and output of the scan pass through. |
 | `AGEN_SCAN_PYTHON` | The Python that `./agen-scan` uses. Default `python3`. Python 3.11 or later. |
 | `AGEN_SCAN_DEBUG=1` | Print the full traceback of an unexpected error. It can hold prompt text: use it only on your own machine. |
 
