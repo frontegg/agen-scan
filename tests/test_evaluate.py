@@ -126,7 +126,7 @@ class World:
 
 
 def ready_world(w: World) -> World:
-    """10 tune positives (5 at 0.9991, 5 at 0.5906) and 10 tune negatives at 0.2306 → threshold 0.24."""
+    """10 tune positives (5 at 0.9991, 5 at 0.5906) and 10 tune negatives at 0.2306 → threshold 0.59 (the highest of the tied thresholds)."""
     w.add("tune", 5, POS)
     w.add("tune", 5, MID)
     w.add("tune", 10, LOW, label_list=())
@@ -172,7 +172,7 @@ class TuneTest(_ModelCase):
         w.add("tune", 1, POS)
         out = self.ok(w.write().tune("hr_data"))
         row = w.threshold_doc()["thresholds"]["hr_data"]
-        self.assertEqual(row["threshold"], 0.24)
+        self.assertEqual(row["threshold"], 0.95)   # every positive is at 0.9991: the top of the grid
         self.assertEqual(row["tune_n"], 20)
         self.assertRegex(row["frozen_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
@@ -183,7 +183,7 @@ class TuneTest(_ModelCase):
         for name, row in doc["thresholds"].items():
             if name != "hr_data":
                 self.assertEqual(row, {"threshold": None, "frozen_at": None, "tune_n": None}, name)
-        self.assertEqual(doc["thresholds"]["hr_data"]["threshold"], 0.24)
+        self.assertEqual(doc["thresholds"]["hr_data"]["threshold"], 0.59)
         self.assertEqual(doc["gate_set"], "hand-labelled")
         self.assertEqual(doc["weights_sha256"], mf.read_json(self.model_dir, "thresholds.json")["weights_sha256"])
         self.assertEqual(doc["chunk"], mf.read_json(self.model_dir, "MANIFEST.json")["chunk"])
@@ -212,7 +212,7 @@ class TuneTest(_ModelCase):
         w.add("tune", 10, NEG)  # more positives would move the threshold if it were tuned again
         code, _, err = w.write().tune("hr_data")
         self.assertEqual(code, 2)
-        self.assertIn("error: hr_data is frozen at 0.24", err)
+        self.assertIn("error: hr_data is frozen at 0.59", err)
         self.assertEqual(Path(w.thresholds).read_bytes(), before)
 
     def test_tune_reads_only_tune_split(self):
@@ -249,10 +249,10 @@ class TuneTest(_ModelCase):
 @requires_numpy
 class GateTest(_ModelCase):
     def gate_world(self):
-        """hr_data frozen at 0.24; 25 test positives that fire, each also flagged; 5 random negatives."""
+        """hr_data frozen at 0.59; 25 test positives that fire, each also flagged; 5 random negatives."""
         w = ready_world(self.w)
         self.ok(w.write().tune("hr_data"))
-        self.pos = w.add("test", 25, POS, kinds=("recall", "flagged:hr_data@0.24"))
+        self.pos = w.add("test", 25, POS, kinds=("recall", "flagged:hr_data@0.59"))
         w.add("test", 4, LOW, label_list=(), kinds=("random",))
         w.add("test", 1, MID, label_list=(), kinds=("random",))
         return w
@@ -265,8 +265,8 @@ class GateTest(_ModelCase):
                          (1.0, 1.0, 25, 25))
         self.assertEqual(before["false_alarm"], 0.2)
         self.assertEqual(before["gate"], "covered")
-        w.add("tune", 10, LOW, kinds=("recall", "flagged:hr_data@0.24"))           # missed positives
-        w.add("tune", 10, MID, label_list=(), kinds=("random", "flagged:hr_data@0.24"))  # false alarms
+        w.add("tune", 10, LOW, kinds=("recall", "flagged:hr_data@0.59"))           # missed positives
+        w.add("tune", 10, MID, label_list=(), kinds=("random", "flagged:hr_data@0.59"))  # false alarms
         self.ok(w.write().gate())
         self.assertEqual(w.gate_doc()["categories"]["hr_data"], before)
 
@@ -307,6 +307,18 @@ class GateTest(_ModelCase):
         self.assertIn("stale label rows dropped: 1", out.splitlines())
         self.assertEqual(w.threshold_doc()["thresholds"]["hr_data"]["tune_n"], 19)
 
+    def test_gate_refuses_a_package_folder(self):
+        w = self.gate_world()
+        w.write()
+        package = w.tmp / "package"
+        package.mkdir()
+        (package / "MANIFEST.json").write_bytes(b"{}")
+        (package / "gate.json").write_bytes(b"old")
+        code, _, err = w.gate(out=package)
+        self.assertEqual(code, 2, msg=err)
+        self.assertIn("MANIFEST.json", err)
+        self.assertEqual((package / "gate.json").read_bytes(), b"old")
+
     def test_queue_rows_feed_label_cli_and_gate(self):
         w = ready_world(self.w)
         self.ok(w.write().tune("hr_data"))
@@ -332,7 +344,7 @@ class GateTest(_ModelCase):
         sha = build_model_package(self.model_dir, package, "1.0.0", "hand-labelled", min_agenscan="1.0.0",
                                   seeds=mf.SEEDS, inputs_dir=inputs)
         clf = classifier.load_unpinned(package, expect_sha256=sha)
-        self.assertEqual(clf.thresholds["hr_data"], 0.24)
+        self.assertEqual(clf.thresholds["hr_data"], 0.59)
         self.assertEqual(clf.gate["hr_data"]["gate"], "covered")
         self.assertIsNone(clf.thresholds["strategy_mna"])
 
@@ -343,21 +355,45 @@ class QueueTest(_ModelCase):
         w = ready_world(self.w)
         self.ok(w.write().tune("hr_data"))
         w.add("test", 30, POS, labelled=False)
-        w.add("test", 5, LOW, labelled=False)       # does not fire at 0.24
+        w.add("test", 5, LOW, labelled=False)       # does not fire at 0.59
         w.add("tune", 10, POS, labelled=False)      # fires, but is in the tune split
         w.write()
         paths = [str(w.tmp / f"q{i}.jsonl") for i in range(3)]
         for path, seed in zip(paths, (11, 11, 12)):
             out = self.ok(w.queue(seed=seed, per_label=5, out=path))
-            self.assertIn("5 of 30 test conversations that fire hr_data at 0.24", out)
+            self.assertIn("5 of 30 test conversations that fire hr_data at 0.59", out)
         a, b, c = (Path(p).read_bytes() for p in paths)
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
         for line in a.decode().splitlines():
             row = json.loads(line)
             self.assertEqual(labels.split_of(row["source"], row["conversation_id"]), "test")
-            self.assertEqual(row["kinds"], ["flagged:hr_data@0.24"])
+            self.assertEqual(row["kinds"], ["flagged:hr_data@0.59"])
             self.assertEqual(row["messages"], [POS])
+
+    def test_queue_refuses_unfrozen_or_synthetic_thresholds(self):
+        w = ready_world(self.w)
+        self.ok(w.write().tune("hr_data"))
+        w.add("test", 5, POS, labelled=False)
+        w.write()
+        good = w.threshold_doc()
+        queue = w.tmp / "queue.jsonl"
+        # the fixture package thresholds.json: not frozen, gate_set synthetic
+        cases = [str(Path(self.model_dir) / "thresholds.json")]
+        unfrozen = json.loads(json.dumps(good))
+        unfrozen["thresholds"]["hr_data"]["frozen_at"] = None
+        synthetic = dict(good, gate_set="synthetic")
+        for i, doc in enumerate((unfrozen, synthetic)):
+            path = w.tmp / f"t{i}" / "thresholds.json"
+            path.parent.mkdir()
+            _write_json(path, doc)
+            cases.append(str(path))
+        for path in cases:
+            w.thresholds = path
+            code, _, err = w.queue(out=str(queue))
+            self.assertEqual(code, 2, msg=f"{path}: {err}")
+            self.assertIn("tune", err)
+            self.assertFalse(queue.exists())
 
     def test_queue_orders_messages_by_label_score(self):
         w = ready_world(self.w)
@@ -498,7 +534,7 @@ class GoldenRunTest(_ModelCase):
         secret_word = "zebrafishmarker"
         ids = w.add("tune", 10, f"{POS} {secret_word}")
         ids += w.add("tune", 10, f"{LOW} {secret_word}", label_list=())
-        ids += w.add("test", 20, f"{POS} {secret_word}", kinds=("recall", "flagged:hr_data@0.24"))
+        ids += w.add("test", 20, f"{POS} {secret_word}", kinds=("recall", "flagged:hr_data@0.59"))
         self.ok(w.write().tune("hr_data"))
         self.ok(w.gate())
         for name in ("thresholds.json", "gate.json", "golden.json"):

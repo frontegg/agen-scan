@@ -156,8 +156,12 @@ def _resolve_versions(src: Path, versions) -> dict:
 
 def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_agenscan: str,
                         seeds: dict, inputs_dir=None, thresholds=None, gate=None, chunk=None,
-                        stale_rows: int = 0, versions: dict | None = None) -> str:
-    """Write the package folder `out_dir`; return the SHA-256 of its MANIFEST.json."""
+                        stale_rows: int = 0, versions: dict | None = None,
+                        replace_other_version: bool = False) -> str:
+    """Write the package folder `out_dir`; return the SHA-256 of its MANIFEST.json.
+
+    An earlier package of another version in `out_dir` is replaced only with `replace_other_version=True`.
+    """
     src, out = Path(src_dir), Path(out_dir)
     out_real = out.resolve()
     for label, folder in (("src_dir", src), ("inputs_dir", None if inputs_dir is None else Path(inputs_dir))):
@@ -165,6 +169,14 @@ def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_ag
             raise ValueError(f"out_dir {out} is, or contains, {label} {folder}")
     if out.exists() and (not out.is_dir() or (any(out.iterdir()) and not (out / "MANIFEST.json").is_file())):
         raise ValueError(f"out_dir {out} is not empty and holds no MANIFEST.json (not an earlier package)")
+    if (out / "MANIFEST.json").is_file() and not replace_other_version:
+        try:
+            old_version = json.loads((out / "MANIFEST.json").read_bytes()).get("version")
+        except (ValueError, AttributeError):
+            old_version = None
+        if old_version != version:
+            raise ValueError(f"out_dir {out} holds the package of version {old_version!r}, not {version!r}; "
+                             "pass replace_other_version=True to replace it")
     if set(seeds) != set(SEED_NAMES):
         raise ValueError(f"seeds must be {sorted(SEED_NAMES)}, got {sorted(seeds)}")
     versions = _resolve_versions(src, versions)

@@ -1,11 +1,16 @@
 """The agenscan-model package format and its build tool (stdlib only, synthetic inputs)."""
 import ast
 import hashlib
+import importlib.metadata
 import json
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -215,6 +220,17 @@ class BuildTests(Base):
         self.assertFalse((self.out / "stale.txt").exists())
         self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".out-")], [])
 
+    def test_refuses_to_replace_another_version_unless_asked(self):
+        self.build()
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        thresholds, gate = label_maps()
+        args = dict(thresholds=thresholds, gate=gate, seeds=SEEDS, min_agenscan="1.0.0", versions=VERSIONS)
+        with self.assertRaisesRegex(ValueError, "1.0.0rc1.*1.0.0rc2|1.0.0rc2.*1.0.0rc1"):
+            build_model_package(self.src, self.out, "1.0.0rc2", "synthetic", **args)
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+        build_model_package(self.src, self.out, "1.0.0rc2", "synthetic", replace_other_version=True, **args)
+        self.assertEqual(self.load("MANIFEST.json")["version"], "1.0.0rc2")
+
     def test_rename_failure_restores_the_old_package(self):
         self.build()
         before = {p.name: p.read_bytes() for p in self.out.iterdir()}
@@ -398,6 +414,36 @@ class PackageDataTests(unittest.TestCase):
         self.assertEqual(data["tool"]["setuptools"]["package-data"]["agenscan_model"],
                          ["*.json", "*.safetensors", "*.md"])
         self.assertEqual(data["project"]["name"], "agenscan-model")
+
+    def test_licence_files_ship_in_the_model_wheel(self):
+        folder = ROOT / "packaging/agenscan-model"
+        data = tomllib.loads((folder / "pyproject.toml").read_text())
+        self.assertEqual(data["project"]["license-files"], ["LICENSE", "NOTICE"])
+        self.assertIn("setuptools>=77", data["build-system"]["requires"])
+        self.assertEqual((folder / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+        notice = (folder / "NOTICE").read_text()
+        self.assertIn("Copyright (c) 2024 Minish Lab", notice)
+        self.assertIn("Permission is hereby granted, free of charge, to any person obtaining a copy", notice)
+        self.assertIn('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND', notice)
+
+    def test_model_wheel_builds_with_both_licence_files(self):
+        try:
+            major = int(importlib.metadata.version("setuptools").split(".")[0])
+        except importlib.metadata.PackageNotFoundError:
+            major = 0
+        if major < 77:
+            self.skipTest("setuptools>=77 is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dist = Path(tmp) / "src", Path(tmp) / "dist"
+            shutil.copytree(ROOT / "packaging/agenscan-model", src)
+            subprocess.run([sys.executable, "-c", f"from setuptools import build_meta; build_meta.build_wheel({str(dist)!r})"],
+                           cwd=src, check=True, capture_output=True)
+            (wheel,) = dist.glob("*.whl")
+            with zipfile.ZipFile(wheel) as z:
+                licences = sorted(n.split("/licenses/", 1)[1] for n in z.namelist() if "/licenses/" in n)
+                outside = [n for n in z.namelist() if not n.startswith(("agenscan_model/", "agenscan_model-"))]
+        self.assertEqual(licences, ["LICENSE", "NOTICE"])
+        self.assertEqual(outside, [])
 
     def test_pinned_manifest_is_a_literal_pair_for_the_release_check(self):
         pin = ast.literal_eval(next(
