@@ -481,13 +481,14 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   guard. This also covers native code that the guard does not see. It never
   runs without isolation: if the tool is missing or fails, the scan stops
   with exit 2. The new process runs the same Python with `-P` and the same
-  command line (with `--fetch-claude DIR`, the parent fetches first and the
-  new process gets `--claude-api-dump DIR` without the fetch options). It
-  imports agenscan from the same folder as the parent: that folder comes first
-  on `PYTHONPATH`, and `-P` keeps the current folder off the import path. On
-  Ctrl-C the parent waits for the new process to remove its temp files. The
-  parent sets `AGEN_SCAN_ISOLATED` to its own pid, and the new process
-  accepts it only when it equals its parent pid. A value set by hand (for
+  command line. With `--fetch-claude DIR`, the parent fetches first, and the
+  new process gets `--claude-api-dump DIR` without the fetch options. The new
+  process never gets `ANTHROPIC_COMPLIANCE_ACCESS_KEY` or `AGEN_SCAN_API_BASE`:
+  a scan does not fetch. It imports agenscan from the same folder as the
+  parent: that folder comes first on `PYTHONPATH`, and `-P` keeps the current
+  folder off the import path. On Ctrl-C the parent waits for the new process
+  to remove its temp files. The parent sets `AGEN_SCAN_ISOLATED` to its own
+  pid, and the new process accepts it only when it equals its parent pid. A value set by hand (for
   example `1`) is not trusted and is ignored. On Linux the new process also
   checks that `/proc/self/net/dev` lists only `lo`, else it exits 2.
 - **What the guard is not.** It stops accidental network and process calls from

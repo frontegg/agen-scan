@@ -176,8 +176,11 @@ FETCH_ARGV = ["scan", "--fetch=D", "--since-days", "30", "--isolate", "--no-sess
 class FetchIsolateTest(unittest.TestCase):
     """`scan --isolate --fetch-claude DIR`: the parent fetches, then the isolated child scans DIR."""
 
-    def run_main(self, which, run_results, fetch_result):
+    def run_main(self, which, run_results, fetch_result, argv=FETCH_ARGV, env=None, real_fetch_checks=False):
+        """`main(argv)` with the exec mocked. `real_fetch_checks`: the real `_fetch_claude` runs its checks, and
+        only `claude_api.fetch` (the download) is mocked; else `_fetch_claude` is mocked."""
         events = []
+        self.child_env = None
 
         def run(cmd, **kwargs):
             events.append(("run", cmd))
@@ -185,24 +188,77 @@ class FetchIsolateTest(unittest.TestCase):
 
         def popen(cmd, **kwargs):
             events.append(("child", cmd))
+            self.child_env = kwargs["env"]
             return mock.Mock(wait=mock.Mock(return_value=run_results.pop(0).returncode))
 
         def fetch(out, since_days, max_chats, sessions, error_code, base_url=None):
             events.append(("fetch", (out, since_days, max_chats, sessions, error_code)))
             return fetch_result
 
+        def download(*args, **kwargs):
+            events.append(("fetch", args[1]))
+            return fetch_result
+
         err = io.StringIO()
-        clean = {k: v for k, v in os.environ.items() if k != cli.ISOLATED_ENV}
+        clean = {k: v for k, v in os.environ.items() if k != cli.ISOLATED_ENV and k not in cli.FETCH_ENV}
+        fetch_patch = (mock.patch("agenscan.claude_api.fetch", side_effect=download) if real_fetch_checks
+                       else mock.patch.object(cli, "_fetch_claude", side_effect=fetch))
         with mock.patch.object(sys, "platform", "linux"), \
                 mock.patch("shutil.which", side_effect=lambda n: which.get(n)), \
                 mock.patch("subprocess.run", side_effect=run), \
-                mock.patch("subprocess.Popen", side_effect=popen), \
-                mock.patch.object(cli, "_fetch_claude", side_effect=fetch), \
+                mock.patch("subprocess.Popen", side_effect=popen), fetch_patch, \
                 mock.patch.object(cli, "_guarded_scan", side_effect=AssertionError("the parent scanned")), \
-                mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.dict(os.environ, {**clean, **(env or {})}, clear=True), \
                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = cli.main(list(FETCH_ARGV))
+            code = cli.main(list(argv))
         return code, err.getvalue(), events
+
+    def test_child_env_has_no_fetch_variables(self):
+        """The isolated scan never fetches: the key and the API base URL are not in its environment."""
+        env = {"ANTHROPIC_COMPLIANCE_ACCESS_KEY": "sk-test", "AGEN_SCAN_API_BASE": "http://127.0.0.1:9", "KEEP": "1"}
+        for argv, fetch in ((FETCH_ARGV, MANIFEST), (ARGV, None)):  # with and without --fetch-claude
+            with self.subTest(argv=argv[1]):
+                code, err, _ = self.run_main({"unshare": "/bin/unshare"}, [OK, mock.Mock(returncode=0)], fetch,
+                                             argv=argv, env=env)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.child_env["KEEP"], "1")
+                self.assertEqual(self.child_env[cli.ISOLATED_ENV], str(os.getpid()))
+                self.assertFalse(set(cli.FETCH_ENV) & set(self.child_env))
+
+    def test_fetch_env_names_the_key_variable(self):
+        from agenscan import claude_api
+        self.assertEqual(cli.FETCH_ENV[0], claude_api.KEY_ENV)
+
+    def test_fetch_only_options_match_the_parser(self):
+        """A new option in the fetch group must be in FETCH_ONLY_OPTIONS, or the child argv would keep it."""
+        group = cli._parser().scan_parser.fetch_group
+        found = {opt: action.nargs != 0 for action in group._group_actions for opt in action.option_strings}
+        self.assertEqual(found, cli.FETCH_ONLY_OPTIONS)
+        self.assertLessEqual(set(cli.FETCH_OPTIONS), set(found))
+
+    def test_checks_stop_before_the_fetch_and_the_child(self):
+        """A negative limit, a folder that is not empty and a missing key: exit 2, no download, no child."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            used = os.path.join(tmp, "used")
+            os.makedirs(used)
+            open(os.path.join(used, "manifest.json"), "w").close()
+            new = os.path.join(tmp, "new")
+            key = {"ANTHROPIC_COMPLIANCE_ACCESS_KEY": "sk-test"}
+            cases = (
+                (["--fetch-claude", new, "--since-days", "-5"], key, "error: --since-days must be 1 or more."),
+                (["--fetch-claude", used], key, f"error: {used} is not empty."),
+                (["--fetch-claude", new], {}, "error: set ANTHROPIC_COMPLIANCE_ACCESS_KEY."),
+            )
+            for extra, env, message in cases:
+                with self.subTest(message=message):
+                    argv = ["scan", "--isolate", *extra, "--model", "off", "--out", os.path.join(tmp, "report")]
+                    code, err, events = self.run_main({"unshare": "/bin/unshare"}, [OK], MANIFEST, argv=argv,
+                                                      env=env, real_fetch_checks=True)
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(message, err)
+                    self.assertEqual([kind for kind, _ in events], ["run"])  # the probe only
+            self.assertFalse(os.path.exists(new))
 
     def test_parent_fetches_then_runs_the_child_with_the_dump(self):
         code, err, events = self.run_main({"unshare": "/bin/unshare"}, [OK, mock.Mock(returncode=0)], MANIFEST)
@@ -288,6 +344,17 @@ class RealIsolationTest(unittest.TestCase):
         dump, out = os.path.join(self.tmp, "claude-api"), os.path.join(self.tmp, "fetch-report")
         argv = ["scan", "--isolate", "--fetch-claude", dump, "--model", "off", "--out", out]
         env = {k: v for k, v in os.environ.items() if k not in (cli.ISOLATED_ENV, "AGEN_SCAN_DEBUG")}
+        # Proof from inside the isolated scan: a sitecustomize writes, only in a process that has the marker,
+        # whether the marker is bound to its parent and which fetch variables it got.
+        site, marker = os.path.join(self.tmp, "site"), os.path.join(self.tmp, "child.json")
+        os.makedirs(site)
+        with open(os.path.join(site, "sitecustomize.py"), "w", encoding="utf-8") as fh:
+            fh.write("import json, os\n"
+                     f"if os.environ.get({cli.ISOLATED_ENV!r}):\n"
+                     f"    with open({marker!r}, 'w') as fh:\n"
+                     f"        json.dump({{'pid_bound': os.environ[{cli.ISOLATED_ENV!r}] == str(os.getppid()),\n"
+                     f"                   'fetch_env': sorted(set({list(cli.FETCH_ENV)!r}) & set(os.environ))}}, fh)\n")
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (site, env.get("PYTHONPATH", "")) if p)
         lines, at_fetch = [], None
         with synthetic.MockClaudeApi(world) as api:
             env.update({"ANTHROPIC_COMPLIANCE_ACCESS_KEY": world.api_key, "AGEN_SCAN_API_BASE": api.base_url})
@@ -315,3 +382,5 @@ class RealIsolationTest(unittest.TestCase):
         self.assertEqual(found, world.plants)
         self.assertTrue(os.path.exists(os.path.join(out, "report.html")))
         self.assertEqual(os.stat(dump).st_mode & 0o777, 0o700)
+        with open(marker, encoding="utf-8") as fh:  # the scan ran in the isolated child, without the key
+            self.assertEqual(json.load(fh), {"pid_bound": True, "fetch_env": []})
