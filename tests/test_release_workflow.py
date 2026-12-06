@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 SCRIPT = ROOT / ".github" / "scripts" / "verify_release.py"
+CHECK_SHA = ROOT / ".github" / "scripts" / "check_release_sha.py"
 
 MODEL_FILES = ["model.safetensors", "head.safetensors", "tokenizer.json",
                "config.json", "thresholds.json", "gate.json"]
@@ -174,7 +175,7 @@ class WorkflowTextTests(unittest.TestCase):
         jobs = job_blocks()
         self.assertEqual(sorted(jobs), ["publish", "verify"])
         verify, publish = jobs["verify"], jobs["publish"]
-        self.assertEqual(permission_lines(verify, 4), {"contents: write"})
+        self.assertEqual(permission_lines(verify, 4), {"contents: write", "pull-requests: read"})
         self.assertEqual(permission_lines(publish, 4), {"id-token: write"})
         self.assertNotIn("environment", verify)
         self.assertRegex(publish, r"(?m)^    needs: verify$")
@@ -195,21 +196,28 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"uses:", text)),
                          sum(len(re.findall(r"uses:", b)) for b in job_blocks().values()))
 
-    def test_verify_refuses_a_sha_that_is_not_on_main(self):
+    def test_verify_accepts_main_or_an_approved_release_pr_head(self):
         steps = step_blocks(job_blocks()["verify"])
         src = [i for i, s in enumerate(steps) if "path: src" in s]
         self.assertEqual(len(src), 1)
         self.assertIn("fetch-depth: 0", steps[src[0]])  # brings origin/main; no credentials kept
-        guard = [i for i, s in enumerate(steps) if "merge-base --is-ancestor" in s]
+        guard = [i for i, s in enumerate(steps) if "check_release_sha.py" in s]
         self.assertEqual(len(guard), 1)
         step = steps[guard[0]]
         self.assertGreater(guard[0], src[0])
         self.assertLess(guard[0], min(i for i, s in enumerate(steps) if "verify_release.py" in s))
         self.assertIn("SHA: ${{ inputs.sha }}", step)
-        self.assertIn("working-directory: src", step)
-        self.assertIn('git merge-base --is-ancestor "$SHA" refs/remotes/origin/main', step)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", step)
+        self.assertIn('python .github/scripts/check_release_sha.py --sha "$SHA" --src src --repo "$GITHUB_REPOSITORY"',
+                      step)
         self.assertNotIn("${{ inputs.sha }}", step.split("run:")[1])
-        self.assertIn("exit 1", step)
+        script = CHECK_SHA.read_text()
+        self.assertIn('"merge-base", "--is-ancestor"', script)   # path (a): on main
+        self.assertIn("refs/remotes/origin/main", script)
+        self.assertIn("reviews(last: 100)", script)              # path (b): an approved open PR into main
+        self.assertNotIn("reviewDecision", script)               # null without branch protection
+        self.assertIn('baseRefName: "main"', script)
+        self.assertIn("states: OPEN", script)
 
     def test_publish_steps(self):
         steps = step_blocks(job_blocks()["publish"])
@@ -254,15 +262,17 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertIn("python .github/scripts/verify_release.py --repo src ", runs[0])
         self.assertNotIn("src/.github", runs[0])
 
-    def test_token_only_on_release_download_step(self):
+    def test_token_only_on_release_download_and_sha_check_steps(self):
         text = WORKFLOW.read_text()
         steps = [s for s in step_blocks(job_blocks()["verify"]) + step_blocks(job_blocks()["publish"])
                  if "GH_TOKEN" in s]
-        self.assertEqual(len(steps), 1)
-        self.assertIn("gh release download", steps[0])
-        self.assertIn("GH_TOKEN: ${{ github.token }}", steps[0])
-        self.assertEqual(text.count("GH_TOKEN"), 1)
-        self.assertEqual(text.count("github.token"), 1)
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(sum("gh release download" in s for s in steps), 1)
+        self.assertEqual(sum("check_release_sha.py" in s for s in steps), 1)
+        for step in steps:
+            self.assertIn("GH_TOKEN: ${{ github.token }}", step)
+        self.assertEqual(text.count("GH_TOKEN"), 2)
+        self.assertEqual(text.count("github.token"), 2)
         self.assertEqual(text.count("secrets."), 0)
 
     def test_verify_never_installs_wheels(self):
@@ -274,6 +284,98 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertNotRegex(script, r"pip\W+install|\"install\"|'install'")
         for line in re.findall(r"pip download[^\n]*", verify):
             self.assertIn("--no-deps --only-binary=:all:", line)
+
+
+SHA = "a" * 40
+OTHER = "b" * 40
+
+
+def review(state="APPROVED", login="lee", oid=SHA, at="2026-12-06T10:00:00Z", kind="User"):
+    return {"state": state, "submittedAt": at, "author": {"__typename": kind, "login": login}, "commit": {"oid": oid}}
+
+
+def pr(head=SHA, base="main", reviews=None, number=7, author="dana"):
+    """An open PR as the query gives it. reviewDecision is null: main has no branch protection."""
+    return {"number": number, "headRefOid": head, "baseRefName": base, "reviewDecision": None,
+            "author": {"login": author}, "reviews": {"nodes": [review()] if reviews is None else reviews}}
+
+
+class ReleaseShaTests(unittest.TestCase):
+    """check_release_sha.py with git and gh stubbed: no network, no repository."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("check_release_sha", CHECK_SHA)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.calls = []
+
+    def run_check(self, on_main, pages):
+        """`on_main`: the merge-base exit code. `pages`: the pullRequests pages that the GraphQL stub returns."""
+        pages = list(pages)
+
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            if cmd[0] == "git":
+                return subprocess.CompletedProcess(cmd, on_main, "", "")
+            nodes, more = pages.pop(0)
+            doc = {"data": {"repository": {"pullRequests": {
+                "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": "c1" if more else None}}}}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(doc), "")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = self.mod.main(["--sha", SHA, "--src", "src", "--repo", "acme/scan"], run=run)
+        return code, err.getvalue()
+
+    def test_a_sha_on_main_is_ok_without_a_query(self):
+        code, _ = self.run_check(0, [])
+        self.assertEqual(code, 0)
+        self.assertEqual([c[0] for c in self.calls], ["git"])
+
+    def test_the_head_of_an_approved_open_pr_into_main_is_ok(self):
+        code, _ = self.run_check(1, [([pr(head=OTHER, number=3)], True), ([pr()], False)])  # second page
+        self.assertEqual(code, 0)
+        query = [c for c in self.calls if c[0] == "gh"]
+        self.assertEqual(len(query), 2)
+        self.assertIn("after=c1", query[1])
+
+    def test_an_approval_after_changes_requested_by_the_same_reviewer_is_ok(self):
+        reviews = [review("CHANGES_REQUESTED", at="2026-12-06T09:00:00Z"), review("COMMENTED", login="kim"),
+                   review(at="2026-12-06T10:00:00Z")]
+        code, _ = self.run_check(1, [([pr(reviews=reviews)], False)])
+        self.assertEqual(code, 0)
+
+    def test_refused(self):
+        cases = {
+            "no review": [pr(reviews=[])],
+            "only a comment": [pr(reviews=[review("COMMENTED")])],
+            "approval of an older commit": [pr(reviews=[review(oid=OTHER)])],
+            "approval by a bot": [pr(reviews=[review(login="agen-forge", kind="Bot")])],
+            "approval by the PR author": [pr(reviews=[review(login="dana")])],
+            "approval, then changes requested by another reviewer": [pr(reviews=[
+                review(at="2026-12-06T10:00:00Z"), review("CHANGES_REQUESTED", login="kim", at="2026-12-06T11:00:00Z")])],
+            "approval, then changes requested by the same reviewer": [pr(reviews=[
+                review(at="2026-12-06T10:00:00Z"), review("CHANGES_REQUESTED", at="2026-12-06T11:00:00Z")])],
+            "PR into another base": [pr(base="release")],
+            "unknown sha": [pr(head=OTHER)],
+            "no open PR": [],
+        }
+        for name, nodes in cases.items():
+            with self.subTest(name):
+                code, err = self.run_check(1, [(nodes, False)])
+                self.assertEqual(code, 1)
+                self.assertIn("is not on main", err)
+                self.assertIn("approved", err)
+
+    def test_a_failed_query_is_refused(self):
+        def run(cmd, **kw):
+            if cmd[0] == "git":
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 401")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = self.mod.main(["--sha", SHA, "--src", "src", "--repo", "acme/scan"], run=run)
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 401", err.getvalue())
 
 
 class ConstantsTests(unittest.TestCase):
