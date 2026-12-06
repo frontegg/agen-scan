@@ -26,6 +26,9 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -t .
       # The real unshare / sandbox-exec path. A runner that forbids it shows "skipped (reason)" in the log.
+      - name: Allow user namespaces (Ubuntu 24.04 blocks them by default)
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.13' }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Isolation smoke test
         if: ${{ (matrix.os == 'ubuntu-latest' && matrix.python == '3.13') || matrix.os == 'macos-latest' }}
         env:
