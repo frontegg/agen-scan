@@ -179,6 +179,25 @@ class CliTest(unittest.TestCase):
         self.assertEqual(row["text_sha256"], labels.text_sha256(["hello again"]))
         self.assertEqual(row["kinds"], ["flagged:hr_data@0.41"])
 
+    def test_cli_keeps_the_provenance_of_flagged_kinds(self):
+        model_a = {"weights_sha256": "a" * 64, "chunk": {"tokens": 512, "max_chunks": 8, "max_chars": 32768}}
+        model_b = dict(model_a, weights_sha256="b" * 64)
+        new = dict(_row("a", "hello", kinds=["flagged:hr_data@0.41"]),
+                   provenance={"flagged:hr_data@0.41": model_a})
+        self.assertEqual(_run_cli([new], self.path, "\n")[0], 1)
+        self.assertEqual(labels.load(self.path)[("claude_export", "a")]["provenance"],
+                         {"flagged:hr_data@0.41": model_a})
+        # Already labelled: a new flagged kind adds its provenance; a later queue of the same kind takes over.
+        again = dict(_row("a", "hello", kinds=["flagged:hr_data@0.41", "flagged:hr_data@0.50"]),
+                     provenance={"flagged:hr_data@0.41": model_b, "flagged:hr_data@0.50": model_b})
+        self.assertEqual(_run_cli([again], self.path, "q\n")[0], 0)
+        self.assertEqual(labels.load(self.path)[("claude_export", "a")]["provenance"],
+                         {"flagged:hr_data@0.41": model_b, "flagged:hr_data@0.50": model_b})
+        # A queue row without provenance (a recall row) keeps what is stored.
+        self.assertEqual(_run_cli([_row("a", "hello")], self.path, "q\n")[0], 0)
+        self.assertEqual(labels.load(self.path)[("claude_export", "a")]["provenance"],
+                         {"flagged:hr_data@0.41": model_b, "flagged:hr_data@0.50": model_b})
+
     def test_cli_shows_positives_per_split(self):
         rows = {}
         for cid in _ids_with_split("tune", 3, "t"):

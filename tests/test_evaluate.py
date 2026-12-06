@@ -45,6 +45,13 @@ def fake_repo(folder) -> Path:
     return repo
 
 
+def model_id(model_dir) -> dict:
+    """The provenance of a flagged row drawn by the model in `model_dir`: weights_sha256 and chunk."""
+    folder = Path(model_dir)
+    weights = hashlib.sha256(b"".join((folder / n).read_bytes() for n in evaluate.WEIGHT_FILES)).hexdigest()
+    return {"weights_sha256": weights, "chunk": json.loads((folder / "MANIFEST.json").read_bytes())["chunk"]}
+
+
 class World:
     """A synthetic Claude export, its labels file and the paths of one evaluation run."""
 
@@ -62,7 +69,10 @@ class World:
         self.texts.write_bytes(json.dumps(GOLDEN_TEXTS).encode())
         self.repo = fake_repo(self.tmp / "repo")
 
-    def add(self, split, n, texts, label_list=("hr_data",), kinds=("recall",), labelled=True) -> list[str]:
+    def add(self, split, n, texts, label_list=("hr_data",), kinds=("recall",), labelled=True,
+            provenance=None) -> list[str]:
+        """`provenance`: the model that drew the flagged kinds (default: the model of this world)."""
+        drawn_by = model_id(self.model_dir) if provenance is None else provenance
         ids = []
         while len(ids) < n:
             cid = f"conv-{self._next:04d}"
@@ -75,7 +85,8 @@ class World:
                 self.rows[("claude_export", cid)] = {
                     "source": "claude_export", "conversation_id": cid,
                     "text_sha256": labels.text_sha256(self.convs[cid]), "labels": list(label_list),
-                    "reviewed": True, "kinds": list(kinds), "found_by": [], "split": split}
+                    "reviewed": True, "kinds": list(kinds), "found_by": [], "split": split,
+                    "provenance": {k: drawn_by for k in kinds if k.startswith("flagged:")}}
         return ids
 
     def write(self) -> "World":
@@ -345,10 +356,27 @@ class GateTest(_ModelCase):
         self.ok(w.write().queue(out=queue))
         items = [json.loads(line) for line in Path(queue).read_text().splitlines()]
         self.assertEqual(len(items), 25)
+        this_model = {"flagged:hr_data@0.59": model_id(w.model_dir)}
+        self.assertEqual([i["provenance"] for i in items], [this_model] * 25)
         self.assertEqual(label_cli.run(items, w.labels, input=io.StringIO(""), output=io.StringIO()), 0)
+        kept = [r for r in labels.load(w.labels).values() if "flagged:hr_data@0.59" in r["kinds"]]
+        self.assertEqual([r["provenance"] for r in kept], [this_model] * 25)
         self.ok(w.gate())
         row = w.gate_doc()["categories"]["hr_data"]
         self.assertEqual((row["n_flagged"], row["precision"], row["gate"]), (25, 1.0, "covered"))
+
+    def test_gate_uses_flagged_rows_of_this_model_only(self):
+        w = self.gate_world()
+        this = model_id(w.model_dir)
+        for change in ({"weights_sha256": "0" * 64}, {"chunk": dict(this["chunk"], max_chunks=1)}):
+            w.add("test", 5, MID, label_list=(), kinds=("flagged:hr_data@0.59",), provenance={**this, **change})
+        old = w.add("test", 2, MID, label_list=(), kinds=("flagged:hr_data@0.59",))
+        for cid in old:
+            w.rows[("claude_export", cid)].pop("provenance")    # labelled before rows had provenance
+        out = self.ok(w.write().gate())
+        row = w.gate_doc()["categories"]["hr_data"]
+        self.assertEqual((row["n_flagged"], row["precision"]), (25, 1.0))
+        self.assertIn("hr_data: 12 flagged rows from another model are not used", out.splitlines())
 
     def test_outputs_build_a_package(self):
         w = self.gate_world()

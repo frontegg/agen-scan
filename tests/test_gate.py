@@ -8,9 +8,13 @@ def _rows(pairs):
     return [{"score": s, "gold": g} for s, g in pairs]
 
 
-def _gate_rows(items, label="hr_data"):
-    """(score, gold, kinds) -> the per-label rows of `evaluate gate`."""
-    return [{"label": label, "score": s, "gold": g, "kinds": list(k)} for s, g, k in items]
+MODEL = {"weights_sha256": "a" * 64, "chunk": {"tokens": 512, "max_chunks": 8, "max_chars": 32768}}
+
+
+def _gate_rows(items, label="hr_data", model=MODEL):
+    """(score, gold, kinds) -> the per-label rows of `evaluate gate`; flagged kinds were drawn by `model`."""
+    return [{"label": label, "score": s, "gold": g, "kinds": list(k),
+             "provenance": {kind: model for kind in k if kind.startswith("flagged:")}} for s, g, k in items]
 
 
 class TuneTest(unittest.TestCase):
@@ -63,10 +67,22 @@ class MeasureTest(unittest.TestCase):
         rows = _gate_rows([(0.9, True, ["flagged:hr_data@0.41"]), (0.5, False, ["flagged:hr_data@0.41"]),
                            (0.9, True, ["flagged:hr_data@0.30"]), (0.9, True, ["flagged:hr_data@0.30"]),
                            (0.9, True, ["recall"]), (0.9, True, ["flagged:health_data@0.41"])])
-        self.assertEqual(gate.precision(rows, 0.41), (0.5, 2))
-        self.assertEqual(gate.precision(rows, 0.3), (1.0, 2))
+        self.assertEqual(gate.precision(rows, 0.41, MODEL), (0.5, 2))
+        self.assertEqual(gate.precision(rows, 0.3, MODEL), (1.0, 2))
         self.assertEqual(gate.other_flagged(rows, 0.41), 2)
-        self.assertEqual(gate.precision(_gate_rows([(0.9, True, ["recall"])]), 0.41), (None, 0))
+        self.assertEqual(gate.precision(_gate_rows([(0.9, True, ["recall"])]), 0.41, MODEL), (None, 0))
+
+    def test_precision_uses_rows_drawn_by_this_model_only(self):
+        kind = ["flagged:hr_data@0.41"]
+        other_weights = dict(MODEL, weights_sha256="b" * 64)
+        other_chunk = dict(MODEL, chunk=dict(MODEL["chunk"], max_chunks=4))
+        rows = (_gate_rows([(0.9, True, kind)])                                  # this model: used
+                + _gate_rows([(0.9, False, kind)], model=other_weights)          # other weights: not used
+                + _gate_rows([(0.9, False, kind)], model=other_chunk)            # other chunk: not used
+                + [{"label": "hr_data", "score": 0.9, "gold": False, "kinds": kind}])  # no provenance: not used
+        self.assertEqual(gate.precision(rows, 0.41, MODEL), (1.0, 1))
+        self.assertEqual(gate.other_model_flagged(rows, 0.41, MODEL), 3)
+        self.assertEqual(gate.precision(rows, 0.41, other_weights), (0.0, 1))
         self.assertEqual(gate.flagged_kind("hr_data", 0.4), "flagged:hr_data@0.40")
 
     def test_false_alarm_uses_random_rows(self):

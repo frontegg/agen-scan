@@ -335,13 +335,15 @@ def cmd_queue(args) -> None:
     sample = sorted(random.Random(f"{args.seed}/{name}").sample(fired, min(args.per_label, len(fired))))
     per_message = _max_scores(clf, (((key, i), i, text) for key in sample for i, text in enumerate(convs[key])))
     kind = gt.flagged_kind(name, threshold)
+    provenance = {kind: gt.model_id(doc)}   # thresholds.json matches the loaded model (_read_thresholds)
     existing = lb.load(args.labels)
     lines = []
     for key in sample:
         texts = convs[key]
         order = sorted(range(len(texts)), key=lambda i: (-per_message[(key, i)][j], i))
         lines.append(json.dumps({"source": key[0], "conversation_id": key[1], "text_sha256": lb.text_sha256(texts),
-                                 "kinds": [kind], "found_by": [kind], "messages": [texts[i] for i in order]},
+                                 "kinds": [kind], "found_by": [kind], "provenance": provenance,
+                                 "messages": [texts[i] for i in order]},
                                 ensure_ascii=False))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     _write(Path(args.out), "".join(line + "\n" for line in lines).encode("utf-8"))
@@ -372,8 +374,8 @@ def cmd_gate(args) -> None:
     for name in CATEGORIES:
         j = CATEGORIES.index(name)
         threshold = doc["thresholds"][name]["threshold"]
-        rows = [{"label": name, "score": maxes[key][j], "gold": name in row["labels"], "kinds": row.get("kinds", [])}
-                for key, row in fresh]
+        rows = [{"label": name, "score": maxes[key][j], "gold": name in row["labels"], "kinds": row.get("kinds", []),
+                 "provenance": row.get("provenance", {})} for key, row in fresh]
         if threshold is None:
             n_pos = len(gt.recall_positives(rows))
             categories[name] = {"precision": None, "precision_low": None, "precision_high": None, "recall": None,
@@ -382,7 +384,7 @@ def cmd_gate(args) -> None:
             print(f"{name}: not_covered (no threshold), {n_pos} test positives")
             continue
         recall, n_pos = gt.recall(rows, threshold)
-        precision, n_flagged = gt.precision(rows, threshold)
+        precision, n_flagged = gt.precision(rows, threshold, info)
         false_alarm, n_random = gt.false_alarm(rows, threshold)
         r_low, r_high = gt.wilson(round(recall * n_pos), n_pos) if n_pos else (None, None)
         p_low, p_high = gt.wilson(round(precision * n_flagged), n_flagged) if n_flagged else (None, None)
@@ -398,6 +400,9 @@ def cmd_gate(args) -> None:
         other = gt.other_flagged(rows, threshold)
         if other:
             print(f"{name}: {other} flagged rows at another threshold are not used")
+        foreign = gt.other_model_flagged(rows, threshold, info)
+        if foreign:
+            print(f"{name}: {foreign} flagged rows from another model are not used")
     if stale:
         print(f"stale label rows dropped: {stale}")
     out = {"categories": categories, "weights_sha256": doc["weights_sha256"], "gate_set": doc["gate_set"],

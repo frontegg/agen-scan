@@ -2,9 +2,9 @@
 import ast
 import contextlib
 import hashlib
-import importlib.metadata
 import io
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -18,6 +18,7 @@ from unittest import mock
 
 from agenscan import classifier
 from agenscan.rules import CATEGORIES
+from tests.needs import requires_setuptools
 from training import safetensors_io
 from training.build_model_package import build_model_package
 
@@ -466,13 +467,8 @@ class PackageDataTests(unittest.TestCase):
         self.assertIn("Permission is hereby granted, free of charge, to any person obtaining a copy", notice)
         self.assertIn('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND', notice)
 
+    @requires_setuptools(77)
     def test_model_wheel_builds_with_both_licence_files(self):
-        try:
-            major = int(importlib.metadata.version("setuptools").split(".")[0])
-        except importlib.metadata.PackageNotFoundError:
-            major = 0
-        if major < 77:
-            self.skipTest("setuptools>=77 is not installed")
         with tempfile.TemporaryDirectory() as tmp:
             src, dist = Path(tmp) / "src", Path(tmp) / "dist"
             shutil.copytree(ROOT / "packaging/agenscan-model", src)
@@ -484,6 +480,24 @@ class PackageDataTests(unittest.TestCase):
                 outside = [n for n in z.namelist() if not n.startswith(("agenscan_model/", "agenscan_model-"))]
         self.assertEqual(licences, ["LICENSE", "NOTICE"])
         self.assertEqual(outside, [])
+
+    def test_ci_model_job_builds_the_model_wheel(self):
+        text = (ROOT / ".github/workflows/test.yml").read_text()
+        job = text[text.index("\n  model:\n"):text.index("\n  package:\n")]
+        self.assertIn('AGENSCAN_REQUIRE_MODEL: "1"', job)
+        install = next(line for line in job.splitlines() if "pip install" in line)
+        self.assertIn('"setuptools>=77"', install)
+
+    def test_requires_setuptools_fails_instead_of_skip_in_the_model_job(self):
+        code = ("from tests import needs; f = lambda: 0; g = needs.requires_setuptools(10 ** 6)(f); "
+                "print(g is f, getattr(g, '__unittest_skip__', False))")
+        for flag, want in (("1", "True False"), (None, "False True")):
+            env = {k: v for k, v in os.environ.items() if k != "AGENSCAN_REQUIRE_MODEL"}
+            if flag:
+                env["AGENSCAN_REQUIRE_MODEL"] = flag
+            out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True,
+                                 timeout=60, check=True).stdout
+            self.assertEqual(out.strip(), want, flag)
 
     def test_pinned_manifest_is_a_literal_pair_for_the_release_check(self):
         pin = ast.literal_eval(next(

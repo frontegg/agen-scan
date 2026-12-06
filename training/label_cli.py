@@ -83,8 +83,10 @@ def run(queue: list[dict], labels_path: str, input=sys.stdin, output=sys.stdout)
         old = rows.get(key)
         if old and old["text_sha256"] == item["text_sha256"]:
             kinds = old["kinds"] + [k for k in item["kinds"] if k not in old["kinds"]]
-            if kinds != old["kinds"]:
-                old["kinds"] = kinds
+            # the latest queue that drew a flagged kind owns it: the gate uses it for that model only
+            provenance = {**old.get("provenance", {}), **item.get("provenance", {})}
+            if kinds != old["kinds"] or provenance != old.get("provenance", {}):
+                old["kinds"], old["provenance"] = kinds, provenance
                 lb.save(labels_path, rows)
             continue
         try:
@@ -96,6 +98,7 @@ def run(queue: list[dict], labels_path: str, input=sys.stdin, output=sys.stdout)
         rows[key] = {"source": item["source"], "conversation_id": item["conversation_id"],
                      "text_sha256": item["text_sha256"], "labels": ticked, "reviewed": True,
                      "kinds": list(item["kinds"]), "found_by": list(item["found_by"]),
+                     "provenance": dict(item.get("provenance", {})),
                      "split": lb.split_of(*key)}
         lb.save(labels_path, rows)
         done += 1

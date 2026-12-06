@@ -1,8 +1,9 @@
 """The release gate maths (stdlib only): threshold tuning, recall, precision, false alarm and the gate state.
 
-Tune rows are `{"score", "gold"}`. Gate rows are `{"label", "score", "gold", "kinds"}`, one per reviewed
-conversation, for one label: `score` is the conversation max (max rule), `gold` is True when the label is in
-the row's `labels`, and `kinds` are the row kinds (`recall`, `random`, `flagged:<label>@<threshold>`).
+Tune rows are `{"score", "gold"}`. Gate rows are `{"label", "score", "gold", "kinds", "provenance"}`, one per
+reviewed conversation, for one label: `score` is the conversation max (max rule), `gold` is True when the label is
+in the row's `labels`, `kinds` are the row kinds (`recall`, `random`, `flagged:<label>@<threshold>`), and
+`provenance` maps each flagged kind to the model that drew it (`{"weights_sha256", "chunk"}`, as in thresholds.json).
 A label fires when `score >= threshold`.
 """
 from __future__ import annotations
@@ -80,13 +81,24 @@ def recall(rows, threshold: float) -> tuple[float | None, int]:
     return sum(r["score"] >= threshold for r in pos) / len(pos), len(pos)
 
 
-def precision(rows, threshold: float) -> tuple[float | None, int]:
-    """(precision, flagged rows) over the rows flagged for their label at exactly `threshold`.
+def model_id(model) -> dict:
+    """The provenance of a flagged row: the weights_sha256 and chunk of the model that drew it."""
+    return {"weights_sha256": model["weights_sha256"], "chunk": model["chunk"]}
 
-    Flagged rows at another threshold are not used (`other_flagged` counts them). Precision is None
-    when there is no matching row.
+
+def _drawn_by(row, kind: str):
+    return (row.get("provenance") or {}).get(kind)
+
+
+def precision(rows, threshold: float, model) -> tuple[float | None, int]:
+    """(precision, flagged rows) over the rows that `model` flagged for their label at exactly `threshold`.
+
+    Flagged rows at another threshold (`other_flagged`) or from another model, or with no provenance
+    (`other_model_flagged`), are not used. Precision is None when there is no matching row.
     """
-    flagged = [r for r in rows if flagged_kind(r["label"], threshold) in r["kinds"]]
+    want = model_id(model)
+    flagged = [r for r in rows if flagged_kind(r["label"], threshold) in r["kinds"]
+               and _drawn_by(r, flagged_kind(r["label"], threshold)) == want]
     if not flagged:
         return None, 0
     return sum(bool(r["gold"]) for r in flagged) / len(flagged), len(flagged)
@@ -99,6 +111,13 @@ def other_flagged(rows, threshold: float) -> int:
         prefix, want = f"flagged:{r['label']}@", flagged_kind(r["label"], threshold)
         count += any(k.startswith(prefix) and k != want for k in r["kinds"])
     return count
+
+
+def other_model_flagged(rows, threshold: float, model) -> int:
+    """Rows flagged for their label at `threshold` by another model, or with no provenance (refused by the gate)."""
+    want = model_id(model)
+    return sum(flagged_kind(r["label"], threshold) in r["kinds"]
+               and _drawn_by(r, flagged_kind(r["label"], threshold)) != want for r in rows)
 
 
 def false_alarm(rows, threshold: float) -> tuple[float | None, int]:
