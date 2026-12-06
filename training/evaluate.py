@@ -13,6 +13,8 @@ Every command takes `--expect-sha256 HEX` (default: the code pin `classifier.PIN
   whose text changed is dropped and counted (`stale_rows`).
 - `tune` and `gate` re-score the golden texts and refuse when the scores changed since the first tune.
   `tune`, `queue` and `gate` refuse a `thresholds.json` for other weights or another `chunk`.
+- `queue` refuses a label that `tune` did not freeze on hand labels (`frozen_at` null, or `gate_set` is not
+  `hand-labelled`). `gate` refuses an `--out` folder that holds MANIFEST.json (a model package).
 - `tune_n` is the number of tune rows (positives and negatives) the threshold was tuned on.
 - The 2-chunk vote score of a conversation is its second-highest chunk score for the label, or its only
   chunk score when it has one chunk.
@@ -305,9 +307,14 @@ def cmd_queue(args) -> None:
         raise Refused(f"unknown label {name!r}")
     clf = _load(args)
     doc = _read_thresholds(args.thresholds, _model_info(clf), args.model_dir)
-    threshold = doc["thresholds"][name]["threshold"]
+    row = doc["thresholds"][name]
+    threshold = row["threshold"]
     if threshold is None:
         raise Refused(f"{name} has no threshold; tune it first")
+    if not row.get("frozen_at") or doc.get("gate_set") != "hand-labelled":
+        raise Refused(f"{args.thresholds}: {name} is not frozen by `tune` on hand labels "
+                      f"(frozen_at {row.get('frozen_at')!r}, gate_set {doc.get('gate_set')!r}); "
+                      "queue only a label that `tune` froze")
     if not os.path.isfile(args.labels):
         raise Refused(f"{args.labels}: labels file not found")
     convs = _conversations(args)
@@ -338,6 +345,9 @@ def cmd_gate(args) -> None:
     target = out_dir / "gate.json"
     refuse_synced_path(str(out_dir))
     refuse_synced_path(str(target))
+    if (out_dir / "MANIFEST.json").exists():
+        raise Refused(f"{out_dir} holds MANIFEST.json (a model package): write gate.json to the tune folder, "
+                      "then build the package from it")
     clf = _load(args)
     info = _model_info(clf)
     doc = _read_thresholds(args.thresholds, info, args.model_dir)

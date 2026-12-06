@@ -16,10 +16,18 @@ def _gate_rows(items, label="hr_data"):
 class TuneTest(unittest.TestCase):
     def test_tune_prefers_recall_at_precision_floor(self):
         # 10 positives. Up to 0.35: recall 10/10, precision at most 10/12 (< 0.85).
-        # From 0.36 to 0.60: recall 9/10, precision 9/10. Above 0.60: the same recall, so the lowest one stays.
+        # From 0.36 to 0.60: recall 9/10, precision 9/10. From 0.61 to 0.90: the same recall, precision 1.0.
         rows = _rows([(0.9, True)] * 9 + [(0.35, True), (0.35, False), (0.6, False)] + [(0.32, False)] * 3
                      + [(0.1, False)] * 20)
-        self.assertEqual(gate.tune(rows), 0.36)  # the lowest threshold that keeps 9/10 recall and P >= 0.85
+        self.assertEqual(gate.tune(rows), 0.9)  # the highest threshold that keeps 9/10 recall and P >= 0.85
+
+    def test_tune_tie_keeps_highest_threshold(self):
+        # Recall 10/10 and precision 1.0 from 0.31 to 0.80: the highest of the tied thresholds wins.
+        rows = _rows([(0.8, True)] * 10 + [(0.3, False)] * 10)
+        self.assertEqual(gate.tune(rows), 0.8)
+        # A higher threshold with lower recall does not win.
+        rows += _rows([(0.5, True)])
+        self.assertEqual(gate.tune(rows), 0.5)
 
     def test_tune_falls_back_to_best_f1(self):
         # Precision never reaches 0.85: each positive comes with a negative at the same score.
@@ -32,7 +40,7 @@ class TuneTest(unittest.TestCase):
     def test_tune_needs_min_positives(self):
         rows = _rows([(0.9, True)] * 9 + [(0.1, False)] * 30)
         self.assertIsNone(gate.tune(rows))
-        self.assertEqual(gate.tune(rows + _rows([(0.9, True)])), 0.11)
+        self.assertEqual(gate.tune(rows + _rows([(0.9, True)])), 0.9)
 
     def test_tune_result_has_two_decimals(self):
         rows = _rows([(0.8123, True)] * 12 + [(0.2, False)] * 12)

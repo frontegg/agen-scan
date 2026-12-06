@@ -42,8 +42,9 @@ def f1(rows, threshold: float) -> float:
 def tune(rows, min_precision: float = 0.85, min_pos: int = 10) -> float | None:
     """The highest-recall threshold with precision >= `min_precision`, else the best-F1 threshold.
 
-    Fewer than `min_pos` gold positives → None. On a tie the lowest threshold stays (as the spike and
-    `training/train.py` tune the rc1 thresholds).
+    Fewer than `min_pos` gold positives → None. When thresholds tie on recall above the precision floor,
+    the highest one wins: it gives the same recall with fewer flags. (`training/train.py` keeps the lowest
+    for the rc1 thresholds; the frozen thresholds come from here.) On an F1 tie the lowest stays.
     """
     rows = list(rows)
     if sum(bool(r["gold"]) for r in rows) < min_pos:
@@ -53,7 +54,7 @@ def tune(rows, min_precision: float = 0.85, min_pos: int = 10) -> float | None:
         tp, fp, pos = _counts(rows, t)
         p = tp / (tp + fp) if tp + fp else 0.0
         r = tp / pos if pos else 0.0
-        if p >= min_precision and (best is None or r > best[1]):
+        if p >= min_precision and (best is None or r >= best[1]):  # GRID ascends: a tie takes the higher t
             best = (t, r)
         score = f1(rows, t)
         if best_f1 is None or score > best_f1[1]:

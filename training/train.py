@@ -4,7 +4,7 @@ A = model2vec classifier training (embeddings fine-tuned + MLP head, multi-label
 Thresholds are tuned per label on the dev split only. Test = Opus-written, disjoint industries, + CUAD.
 Runs on the training box only (needs model2vec and torch).
 
-Usage: python3 -m training.train --data DIR --out DIR --version 1.0.0rc1
+Usage: python3 -m training.train --data DIR --out DIR --version 1.0.0rc1 [--replace]
   DIR (data) holds gen/train/*.json, gen/test/*.json and data/cuad_train.json, data/cuad_test.json.
   <out>/raw/ keeps the model2vec folder, <out>/package/ is the agenscan-model package.
 """
@@ -202,6 +202,8 @@ def main(argv=None):
     ap.add_argument("--data", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--version", required=True)
+    ap.add_argument("--replace", action="store_true",
+                    help="replace an earlier package of another version in <out>/package")
     args = ap.parse_args(argv)
 
     rng = np.random.default_rng(SEEDS["numpy"])
@@ -237,7 +239,8 @@ def main(argv=None):
         args.out / "raw", args.out / "package", args.version, GATE_SET, min_agenscan=MIN_AGENSCAN,
         seeds=SEEDS, thresholds=thresholds, gate=gate, stale_rows=0, versions=library_versions(),
         chunk={"tokens": classifier.CHUNK_TOKENS, "max_chunks": classifier.MAX_CHUNKS,
-               "max_chars": classifier.MAX_CHARS})
+               "max_chars": classifier.MAX_CHARS},
+        replace_other_version=args.replace)
     print(f"\nmanifest sha256 {digest}")
 
 
