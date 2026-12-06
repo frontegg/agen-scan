@@ -740,6 +740,14 @@ class CliTest(Base):
                               r"Use a machine with more RAM\.\n")
         self.assertTrue(self.no_report())
 
+    def test_memory_error_with_an_unreadable_input_says_at_least(self):
+        with mock.patch("agenscan.readers.claude_export.read", side_effect=MemoryError), \
+                mock.patch("agenscan.__main__.os.path.getsize", side_effect=PermissionError(13, "Permission denied")):
+            code, _, err = self.scan("--model", "off")
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"error: out of memory while reading the export \(at least [\d,]+ MB \(some files "
+                              r"could not be read\)\)\. Use a machine with more RAM\.\n")
+
     def test_memory_error_names_stage(self):
         with mock.patch("agenscan.readers.claude_export.read", side_effect=MemoryError):
             code, _, err = self.scan()

@@ -345,18 +345,32 @@ def _removed_option(argv: list) -> str | None:
 
 
 def _input_mb(args) -> str:
-    """The size of the inputs in MB, for the out-of-memory message."""
-    total = 0
+    """The size of the inputs, for the out-of-memory message: "<N> MB", or "at least <N> MB (…)" when a file
+    or folder could not be read."""
+    total, partial = 0, False
+
+    def unreadable(_exc):
+        nonlocal partial
+        partial = True
     for path in [*args.claude_export, *args.device_bundles, *args.claude_api_dump]:
         try:
             if os.path.isfile(path):
                 total += os.path.getsize(path)
-            else:
-                for folder, _, names in os.walk(path):
-                    total += sum(os.path.getsize(os.path.join(folder, n)) for n in names)
+                continue
         except OSError:
-            pass
-    return f"{total / (1024 * 1024):,.0f}"
+            partial = True
+            continue
+        if not os.path.isdir(path):
+            partial = True
+            continue
+        for folder, _, names in os.walk(path, onerror=unreadable):
+            for name in names:
+                try:
+                    total += os.path.getsize(os.path.join(folder, name))
+                except OSError:
+                    partial = True
+    size = f"{total / (1024 * 1024):,.0f} MB"
+    return f"at least {size} (some files could not be read)" if partial else size
 
 
 def _bug(exc: Exception, run: _Run) -> None:
@@ -554,7 +568,7 @@ def main(argv=None) -> int:
             code = 130
         except MemoryError:
             off = " Or use --model off." if run.model_step else ""
-            _err(f"error: out of memory while {run.stage} ({_input_mb(args)} MB). Use a machine with more RAM.{off}")
+            _err(f"error: out of memory while {run.stage} ({_input_mb(args)}). Use a machine with more RAM.{off}")
             code = 2
         except Exception as exc:
             _bug(exc, run)

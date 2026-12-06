@@ -291,7 +291,7 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 | No category passed the quality check | 0 | `local model: no category passed the quality check in this version; scoring skipped.` |
 | No user message could be scored | 2 | `error: the local model could not score any message (<error class>). Use --model off.` |
 | More than 1% of the user messages could not be scored | 0 | A warning with the count and the first error class. |
-| Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` |
+| Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` When a file could not be read, the size is `at least <size> MB (some files could not be read)`. |
 | The report cannot be written | 2 | `error: cannot write <path>: <reason>` |
 | `fetch-claude` cannot write the dump | 2 | `error: cannot write <path>: <reason>` |
 | Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |

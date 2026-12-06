@@ -132,9 +132,6 @@ class ForensicTest(unittest.TestCase):
             self.assertIn("forensic/index.html", fh.read())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ModelBlockTest(unittest.TestCase):
     """The forensic model block with the pure-Python fixture model (no numpy)."""
@@ -179,3 +176,6 @@ class ModelBlockTest(unittest.TestCase):
         self.assertIn("chunk 3 of 3", block)
         self.assertIn("salary", block)
 
+
+if __name__ == "__main__":
+    unittest.main()
