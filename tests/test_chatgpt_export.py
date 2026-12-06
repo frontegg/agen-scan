@@ -144,6 +144,27 @@ class ChatGptExportTest(unittest.TestCase):
         self.assertEqual((stats.files_read, stats.conversations), (4, 250))
         self.assertEqual(stats.user_records, world.user_messages)
 
+    def test_chatgpt_odd_parts_are_counted_not_raised(self):
+        parts = ["text", {"content_type": ["a", "list"]}, {"content_type": {"an": "object"}}, {}, 7,
+                 {"content_type": "audio_transcription"}]
+        mapping = {"u": _node("u", None, "user", {"content_type": "multimodal_text", "parts": parts}),
+                   "m": _node("m", "u", "assistant", {"content_type": "model_editable_context", "text": "x"})}
+        records, stats = self.read(self.write([_conversation(mapping, "m")]))
+        self.assertEqual([r.text for r in records], ["text"])
+        self.assertEqual({k: v for k, v in stats.unrecognized.items()},
+                         {"part:list": 1, "part:dict": 1, "part:NoneType": 1, "part:int": 1,
+                          "part:audio_transcription": 1, "content:model_editable_context": 1})
+
+    def test_chatgpt_split_files_without_padding_are_read_by_number(self):
+        folder = os.path.join(self.tmp.name, "unpadded")
+        os.makedirs(folder)
+        for n in (10, 2, 1):
+            mapping = {"u": _node("u", None, "user", _text(f"file {n}"))}
+            with open(os.path.join(folder, f"conversations-{n}.json"), "w") as fh:
+                json.dump([_conversation(mapping, "u", cid=f"c-{n}")], fh)
+        records, _ = self.read(folder)
+        self.assertEqual([r.conversation_id for r in records], ["c-1", "c-2", "c-10"])
+
     def test_chatgpt_bad_top_level_names_file_and_keys_only(self):
         doc = {"conversations": [{"title": "VALUE-NOT-SHOWN"}], "owner": "VALUE-NOT-SHOWN-EITHER"}
         path = self.write(doc, name="conversations-000.json")

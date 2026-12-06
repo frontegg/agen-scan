@@ -271,6 +271,13 @@ class RetryTest(unittest.TestCase):
             [_page("a", True), _fail(429, "slow down", **{"retry-after": "3"}), _page("b", False)], pages)
         self.assertEqual((result, error, sleeps), (["a", "b"], None, [3.0]))
         self.assertEqual([q.get("after_id") for q in seen], [None, "a", "a"])
+        # 429 without retry-after: the back-off.
+        result, _, sleeps, _ = self.run_script([_fail(429, "slow down"), _page("a", False)], pages)
+        self.assertEqual((result, sleeps), (["a"], [1]))
+        # retry-after over 120 s: at most 120 s (README).
+        result, _, sleeps, _ = self.run_script(
+            [_fail(429, "slow down", **{"retry-after": "900"}), _page("a", False)], pages)
+        self.assertEqual((result, sleeps), (["a"], [120]))
         # 500 without x-should-retry: no retry.
         _, error, sleeps, seen = self.run_script([_fail(500, "internal")], pages)
         self.assertEqual((error.status, sleeps, len(seen)), (500, [], 1))

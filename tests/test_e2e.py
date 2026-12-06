@@ -16,7 +16,11 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
+from unittest import mock
+
+from agenscan import classifier
 from agenscan.__main__ import main
+from agenscan.readers import chatgpt_export, claude_api_dump, claude_export
 from tests import synthetic
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +44,21 @@ def _rule_findings(out: str) -> Counter:
     with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
         doc = json.load(fh)
     return Counter((f["category"], f["rule_id"]) for f in doc["findings"] if f["detector"] == "rule")
+
+
+def _forms(value: str) -> set:
+    """The ways a planted value can show: as is, JSON-escaped, each line of a multi-line value, a card without
+    spaces."""
+    forms = {value, json.dumps(value)[1:-1], value.replace(" ", "")}
+    forms.update(line for line in value.splitlines() if line)
+    return forms
+
+
+def _main(*argv: str) -> tuple[int, str]:
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        code = main(list(argv))
+    return code, err.getvalue()
 
 
 def _files(*folders: str):
@@ -71,14 +90,13 @@ class EndToEndTest(unittest.TestCase):
             out = self.path("report-" + source)
             extra = {}
             if source == "claude_export":
-                proc = _cli("scan", "--claude-export", synthetic.write_claude_export(self.world, self.path("claude")),
-                            "--model", "off", "--out", out)
+                extra["input"] = synthetic.write_claude_export(self.world, self.path("claude"))
+                proc = _cli("scan", "--claude-export", extra["input"], "--model", "off", "--out", out)
             elif source == "chatgpt_export":
-                proc = _cli("scan", "--chatgpt-export",
-                            synthetic.write_chatgpt_export(self.world, self.path("chatgpt")),
-                            "--model", "off", "--out", out)
+                extra["input"] = synthetic.write_chatgpt_export(self.world, self.path("chatgpt"))
+                proc = _cli("scan", "--chatgpt-export", extra["input"], "--model", "off", "--out", out)
             else:
-                dump = extra["dump"] = self.path("claude-api")
+                dump = extra["dump"] = extra["input"] = self.path("claude-api")
                 with synthetic.MockClaudeApi(self.world) as api:
                     proc = _cli("scan", "--fetch-claude", dump, "--model", "off", "--out", out,
                                 env=_env(**{KEY_ENV: self.world.api_key, "AGEN_SCAN_API_BASE": api.base_url}))
@@ -118,6 +136,41 @@ class EndToEndTest(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(os.stat(extra["dump"]).st_mode & 0o777, 0o700)
 
+    def test_e2e_records_by_role(self):
+        """Each reader gives one record for each message of the world, by role, on every branch."""
+        want = self.world.role_counts()
+        self.assertGreater(want["tool_result"], 0)
+        readers = {"claude_export": claude_export.read, "chatgpt_export": chatgpt_export.read,
+                   "claude_api": claude_api_dump.read}
+        for source, read in readers.items():
+            with self.subTest(source=source):
+                proc, out, extra = self.run_source(source)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                records, _ = read(extra["input"])
+                self.assertEqual(Counter(r.role for r in records), want)
+                with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                (stats,) = doc["read_stats"].values()
+                self.assertEqual((stats["records"], stats["user_records"], doc["model"]["user_records"]),
+                                 (sum(want.values()), want["user"], want["user"]))
+
+    def test_e2e_chatgpt_reads_the_side_branch(self):
+        """Conversation 0: the user pasted a key, then edited the prompt. Only the side branch holds the key."""
+        first = self.world.conversations[0]
+        self.assertTrue(first.messages[0].side)
+        tree = synthetic._chatgpt_conversation(first, True)
+        mapping, node, current = tree["mapping"], tree["current_node"], set()
+        while node:
+            current.add(node)
+            node = mapping[node]["parent"]
+        side = [n for n, v in mapping.items() if v["message"] and n not in current]
+        self.assertEqual(mapping[side[0]]["message"]["content"]["parts"][-1], first.messages[0].text)
+        proc, out, _ = self.run_source("chatgpt_export")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            found = {(f["conversation_id"], f["rule_id"]) for f in json.load(fh)["findings"]}
+        self.assertIn((first.id, "aws_access_key"), found)
+
     def test_e2e_sources_agree(self):
         found = {source: self.check_source(source) for source in ("claude_export", "chatgpt_export", "claude_api")}
         self.assertEqual(set(found["claude_export"]), set(found["chatgpt_export"]))
@@ -137,13 +190,15 @@ class EndToEndTest(unittest.TestCase):
             for name in REPORT_FILES:
                 with open(os.path.join(out, name), encoding="utf-8") as fh:
                     text = fh.read()
-                leaked = [v for v in self.world.planted if v in text]
+                leaked = [f for v in self.world.planted for f in _forms(v) if f in text]
                 self.assertEqual(leaked, [], f"{source}: {name}")
-            self.assertFalse(any(v in proc.stdout + proc.stderr for v in self.world.planted))
+            self.assertFalse([f for v in self.world.planted for f in _forms(v) if f in proc.stdout + proc.stderr])
         # The check is not empty: the input holds the values.
         with zipfile.ZipFile(os.path.join(self.path("chatgpt"), "chatgpt-export.zip")) as zf:
             body = zf.read("conversations.json").decode()
-        self.assertTrue(all(v.replace("\n", "\\n") in body for v in self.world.planted))
+        self.assertTrue(all(json.dumps(v)[1:-1] in body for v in self.world.planted))
+        self.assertTrue(any("\n" in v for v in self.world.planted))  # the private key body: one check per line
+        self.assertTrue(any(" " in v for v in self.world.planted))    # the card: with and without spaces
 
     def test_e2e_key_in_no_output(self):
         proc, out, extra = self.run_source("claude_api")
@@ -220,6 +275,8 @@ class EndToEndTest(unittest.TestCase):
             final = api.requests
         self.assertEqual(proc.returncode, 4, proc.stderr)
         self.assertIn("was blocked during the scan", proc.stderr)
+        self.assertIn(f"note: {dump} stays and holds the fetched chats. Scan it again with --claude-api-dump {dump}.",
+                      proc.stderr)
         self.assertFalse(any(os.path.exists(os.path.join(out, n)) for n in REPORT_FILES))
         with open(os.path.join(dump, "manifest.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["requests"], final)
@@ -264,6 +321,98 @@ class EndToEndTest(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(f"error: {option[0]} needs --fetch-claude.", err.getvalue())
                 self.assertFalse(os.path.exists(out))
+
+    def test_fetch_folder_must_be_new_or_empty(self):
+        """A reused dump folder would mix old chats into the report: exit 2 before any request."""
+        world = synthetic.make_world(seed=14, size=3)
+        dump = self.path("used-dump")
+        os.makedirs(dump)
+        with open(os.path.join(dump, "manifest.json"), "w") as fh:
+            fh.write("{}")
+        message = f"error: {dump} is not empty. Give a new folder, or scan it with --claude-api-dump."
+        with synthetic.MockClaudeApi(world) as api:
+            env = _env(**{KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url})
+            scan = _cli("scan", "--fetch-claude", dump, "--model", "off", "--out", self.path("used-report"), env=env)
+            fetch = _cli("fetch-claude", "--out", dump, env=env)
+            requests = api.requests
+        self.assertEqual((scan.returncode, fetch.returncode, requests), (2, 2, 0))
+        self.assertIn(message, scan.stderr)
+        self.assertIn(message, fetch.stderr)
+        self.assertFalse(os.path.exists(self.path("used-report")))
+        self.assertEqual(os.listdir(dump), ["manifest.json"])  # nothing deleted
+
+    @unittest.skipUnless(os.name == "posix", "POSIX modes")
+    def test_empty_fetch_folder_gets_0700(self):
+        world = synthetic.make_world(seed=15, size=3)
+        dump = self.path("empty-dump")
+        os.makedirs(dump)
+        os.chmod(dump, 0o755)
+        with synthetic.MockClaudeApi(world) as api:
+            proc = _cli("scan", "--fetch-claude", dump, "--model", "off", "--out", self.path("empty-report"),
+                        env=_env(**{KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(os.stat(dump).st_mode & 0o777, 0o700)
+
+    def test_fetch_limits_must_be_1_or_more(self):
+        world = synthetic.make_world(seed=16, size=2)
+        with synthetic.MockClaudeApi(world) as api:
+            env = _env(**{KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url})
+            for option in ("--since-days", "--max-chats"):
+                for value in ("0", "-1"):
+                    with self.subTest(option=option, value=value):
+                        proc = _cli("scan", "--fetch-claude", self.path("lim-dump"), option, value, "--model", "off",
+                                    "--out", self.path("lim-report"), env=env)
+                        self.assertEqual(proc.returncode, 2)
+                        self.assertIn(f"error: {option} must be 1 or more.", proc.stderr)
+                        cmd = _cli("fetch-claude", "--out", self.path("lim-dump"), option, value, env=env)
+                        self.assertEqual(cmd.returncode, 2)
+            requests = api.requests
+        self.assertEqual(requests, 0)
+        self.assertFalse(os.path.exists(self.path("lim-dump")))
+
+    def test_cheap_checks_run_before_the_fetch(self):
+        """A model that cannot load, or a report folder that cannot be written, stops before the first request."""
+        world = synthetic.make_world(seed=17, size=2)
+        locked = self.path("locked")
+        os.makedirs(locked)
+        os.chmod(locked, 0o500)
+        self.addCleanup(os.chmod, locked, 0o700)
+        cases = [
+            (["--model", "on"], self.path("pre-report"), "error: the local model is not installed."),
+            (["--model-dir", self.path("no-such-model")], self.path("pre-report"),
+             f"error: the local model folder {self.path('no-such-model')} is not a folder."),
+            (["--model", "off"], os.path.join(locked, "report"), "error: cannot write to the report folder"),
+        ]
+        if os.name != "posix" or os.geteuid() == 0:
+            cases = cases[:2]  # root writes into any folder
+        with synthetic.MockClaudeApi(world) as api, \
+                mock.patch.dict(os.environ, {KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url}), \
+                mock.patch.object(classifier, "installed", lambda model_dir: model_dir is not None), \
+                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0rc1", "0" * 64)), \
+                mock.patch.object(classifier, "load", side_effect=AssertionError("the model loaded")):
+            for extra, out, message in cases:
+                with self.subTest(extra=extra):
+                    code, err = _main("scan", "--fetch-claude", self.path("pre-dump"), *extra, "--out", out)
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(message, err)
+            requests = api.requests
+        self.assertEqual(requests, 0)
+        self.assertFalse(os.path.exists(self.path("pre-dump")))
+
+    def test_interrupt_during_the_fetch(self):
+        world = synthetic.make_world(seed=18, size=2)
+        dump = self.path("int-dump")
+        with mock.patch.dict(os.environ, {KEY_ENV: world.api_key}), \
+                mock.patch("agenscan.claude_api.fetch", side_effect=KeyboardInterrupt):
+            code, err = _main("scan", "--fetch-claude", dump, "--model", "off", "--out", self.path("int-report"))
+            self.assertEqual(code, 130)
+            self.assertIn(f"interrupted: no report was written. {dump} holds a partial fetch. "
+                          "Fetch again into a new folder.", err)
+            self.assertNotIn("the report is not complete", err)
+            self.assertFalse(os.path.exists(self.path("int-report")))
+            code, err = _main("fetch-claude", "--out", dump)
+            self.assertEqual(code, 130)
+            self.assertIn(f"interrupted: {dump} holds a partial fetch. Fetch again into a new folder.", err)
 
     def test_fetch_claude_needs_the_key(self):
         out = self.path("nokey-report")
