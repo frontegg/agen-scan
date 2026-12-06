@@ -412,7 +412,7 @@ class FetchIsolateTest(unittest.TestCase):
         self.assertEqual([kind for kind, _ in events], ["run", "fetch", "child"])  # probe, fetch, child
         self.assertEqual(events[1][1], ("D", 30, 2, False, 2))
         self.assertEqual(events[2][1], ["unshare", "-rn", sys.executable, "-P", "-m", "agenscan", "scan", "--isolate",
-                                        "--model", "off", "--out", "o", "--claude-api-dump", "D"])
+                                        "--model", "off", "--out", "o", "--claude-api-dump=D"])
         self.assertIn("fetched 3 chats into D", err)
 
     def test_isolation_not_available_fetches_nothing(self):
@@ -436,7 +436,13 @@ class FetchIsolateTest(unittest.TestCase):
         argv = ["scan", "--claude-export", "a.zip", "--fetch-claude", "D", "--max-chats=4", "--forensic",
                 "--since", "9", "--out", "o"]
         self.assertEqual(cli._child_argv(argv, parser.scan_parser, "D"),
-                         ["scan", "--claude-export", "a.zip", "--forensic", "--out", "o", "--claude-api-dump", "D"])
+                         ["scan", "--claude-export", "a.zip", "--forensic", "--out", "o", "--claude-api-dump=D"])
+
+    def test_child_argv_keeps_a_dump_folder_that_starts_with_a_dash(self):
+        parser = cli._parser()
+        child = cli._child_argv(["scan", "--fetch-claude=-dump", "--out", "o"], parser.scan_parser, "-dump")
+        self.assertEqual(child, ["scan", "--out", "o", "--claude-api-dump=-dump"])
+        self.assertEqual(parser.parse_args(child).claude_api_dump, ["-dump"])
 
 
 @unittest.skipUnless(os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1", "set AGEN_SCAN_ISOLATE_SMOKE=1 to run")

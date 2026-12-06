@@ -394,6 +394,21 @@ def _scan(args, run: _Run, fetch_only: bool = False) -> int:
         return _guarded_scan(args, run)
 
 
+def _input_name(label: str, path: str, taken) -> str:
+    """`label: folder`, unique among `taken`: a repeated name gets its parent folder (`lee/export`), then
+    " (2)", " (3)", … The read stats of each input stay in the report."""
+    clean = path.rstrip("/" + os.sep) or path
+    name = f"{label}: {os.path.basename(clean) or path}"
+    if name in taken:
+        parent = os.path.basename(os.path.dirname(os.path.abspath(clean)))
+        if parent:
+            name = f"{label}: {parent}/{os.path.basename(clean) or path}"
+    base, n = name, 2
+    while name in taken:
+        name, n = f"{base} ({n})", n + 1
+    return name
+
+
 def _guarded_scan(args, run: _Run) -> int:
     """Model decision, load, read, analyze and write. Runs inside egress.guard()."""
     chosen = _choose_model(args, run)
@@ -421,7 +436,7 @@ def _guarded_scan(args, run: _Run) -> int:
         except InputError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        name = f"{label}: {os.path.basename(path.rstrip('/')) or path}"
+        name = _input_name(label, path, read_stats)
         read_stats[name] = stats.to_dict()
         if args.pseudonymize_users:  # a warning starts with the device owner, `user@host: `
             read_stats[name]["warnings"] = [re.sub(r"^\S+@\S+: ", "one device: ", w)
@@ -653,7 +668,7 @@ FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats
 
 
 def _child_argv(argv: list, scan_parser: argparse.ArgumentParser, dump: str) -> list:
-    """The argv of the isolated child after the parent fetched: no fetch option, `--claude-api-dump DUMP` added.
+    """The argv of the isolated child after the parent fetched: no fetch option, `--claude-api-dump=DUMP` added.
 
     Options are resolved as argparse does (an exact name, else a unique prefix: `--fetch` is `--fetch-claude`),
     so an abbreviated fetch option is removed too. `FETCH_ONLY_OPTIONS` says whether an option takes a value."""
@@ -668,7 +683,7 @@ def _child_argv(argv: list, scan_parser: argparse.ArgumentParser, dump: str) -> 
             continue
         out.append(token)
         i += 1
-    return [*out, "--claude-api-dump", dump]
+    return [*out, f"--claude-api-dump={dump}"]  # one argument: a folder that starts with "-" stays a value
 
 
 def _fetch_then_isolate(args, argv: list, scan_parser: argparse.ArgumentParser) -> int:

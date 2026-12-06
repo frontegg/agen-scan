@@ -175,6 +175,26 @@ class ChatGptExportTest(unittest.TestCase):
             doc = json.load(fh)
         self.assertEqual((doc["totals"]["users"], doc["totals"]["conversations"]), (2, 2))
 
+    def test_read_stats_keep_each_input_with_the_same_name(self):
+        exports = []
+        for name, email in (("dana", "dana@example.com"), ("lee", "lee@example.com")):
+            mapping = {"u": _node("u", None, "user", _text(f"hello from {name}"))}
+            exports.append(self.write([_conversation(mapping, "u", cid=f"c-{name}")], user={"email": email},
+                                      sub=os.path.join(name, "export")))
+        out = os.path.join(self.tmp.name, "same-name-report")
+        argv = ["scan", "--model", "off", "--out", out]
+        for path in exports + [exports[1]]:  # lee/export twice: a number is added
+            argv += ["--chatgpt-export", path]
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(argv)
+        self.assertEqual(code, 0, err.getvalue())
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual(list(doc["read_stats"]), ["chatgpt_export: export", "chatgpt_export: lee/export",
+                                                   "chatgpt_export: lee/export (2)"])
+        self.assertEqual([st["records"] for st in doc["read_stats"].values()], [1, 1, 1])
+
     def test_chatgpt_owner_falls_back(self):
         mapping = {"u": _node("u", None, "user", _text("hi"))}
         cases = (({"id": "user-abc", "email": ""}, "user-abc", 0), ({}, "chatgpt user", 0),
