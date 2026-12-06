@@ -274,6 +274,7 @@ applies.
 | `--model-dir DIR` | Load the local model from this folder. It turns the model on. Not with `--model off`. |
 | `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. |
 | `--forensic` | Also write the forensic lab. See below. Not with `--pseudonymize-users`. |
+| `--isolate` | Run the scan with no network at the OS level, in addition to the egress guard. Linux: the scan runs again under `unshare -rn`. macOS: under `sandbox-exec -p '(version 1)(allow default)(deny network*)'`. Other systems, or a tool that fails (for example, user namespaces are off): exit 2 with `error: --isolate is not available on this system. Use airplane mode.` The exit code and output of the scan pass through. |
 | `AGEN_SCAN_PYTHON` | The Python that `./agen-scan` uses. Default `python3`. Python 3.11 or later. |
 | `AGEN_SCAN_DEBUG=1` | Print the full traceback of an unexpected error. It can hold prompt text: use it only on your own machine. |
 
@@ -295,6 +296,7 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 | Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |
 | The egress guard cannot start (another audit hook in this Python refused it) | 2 | `error: the egress guard cannot start: …` The scan does not read the input. No report. |
 | A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model started to load, also `Use --model off to scan with the rules only.` No report. |
+| `--isolate` not available on this system | 2 | `error: --isolate is not available on this system. Use airplane mode.` The scan does not run. |
 | Ctrl-C | 130 | No report. |
 
 Every exit-2 message about the local model names `--model off`. Exit 4 wins
@@ -387,6 +389,14 @@ Each category in the report has a state (`summary.by_category` in `findings.json
   flag before it writes the report. If another audit hook in this Python
   refuses the guard, the scan does not start (exit 2). The fetch commands
   (`fetch-export`, `fetch-claude`) use the network and run without the guard.
+- **OS isolation (`--isolate`).** An option, off by default. The scan starts
+  again with no network from the operating system: Linux `unshare -rn`, macOS
+  `sandbox-exec` with `(deny network*)`. The new process has its own egress
+  guard. This also covers native code that the guard does not see. It never
+  runs without isolation: if the tool is missing or fails, the scan stops
+  with exit 2. The new process runs the same Python and the same command
+  line; the environment variable `AGEN_SCAN_ISOLATED=1` only stops a second
+  start.
 - **What the guard is not.** It stops accidental network and process calls from
   Python code: agenscan, its readers and the Python code of numpy. It is not a
   barrier against malicious code in the same process. `ctypes` calls, native
@@ -409,7 +419,8 @@ Each category in the report has a state (`summary.by_category` in `findings.json
 
 1. Install agen-scan (and the local model, if you use it). Get the export.
 2. Disconnect this computer from all networks (airplane mode, or remove the
-   cable).
+   cable). Or add `--isolate` in step 3: the scan then runs with no network from
+   the operating system (Linux and macOS).
 3. Run the scan: `agen-scan scan --claude-export /path/to/export --out report`.
 4. Make sure that the scan ends with exit 0 and that `report/report.html`
    opens. The local model line in the output shows that the model ran.

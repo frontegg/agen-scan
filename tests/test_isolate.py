@@ -1,0 +1,62 @@
+import contextlib
+import io
+import os
+import sys
+import unittest
+from unittest import mock
+
+from agenscan import __main__ as cli
+
+ARGV = ["scan", "--claude-export", "x", "--isolate", "--out", "o"]
+OK = mock.Mock(returncode=0)
+
+
+def run_main(platform, which, run, env=None):
+    err = io.StringIO()
+    clean = {k: v for k, v in os.environ.items() if k != cli.ISOLATED_ENV}
+    with mock.patch.object(sys, "platform", platform), \
+            mock.patch("shutil.which", side_effect=lambda n: which.get(n)), \
+            mock.patch("subprocess.run", run), \
+            mock.patch.dict(os.environ, {**clean, **(env or {})}, clear=True), \
+            contextlib.redirect_stderr(err):
+        return cli.main(list(ARGV)), err.getvalue()
+
+
+class IsolateTest(unittest.TestCase):
+    def test_isolate_command_line_per_platform(self):
+        for platform, tool, prefix in (
+                ("linux", "unshare", ["unshare", "-rn"]),
+                ("darwin", "sandbox-exec", ["sandbox-exec", "-p", cli.MAC_PROFILE])):
+            run = mock.Mock(side_effect=[OK, mock.Mock(returncode=4)])
+            code, _ = run_main(platform, {tool: "/bin/" + tool}, run)
+            self.assertEqual(code, 4)  # the child's exit code passes through
+            probe, real = run.call_args_list
+            self.assertEqual(probe.args[0][:len(prefix)], prefix)
+            self.assertEqual(real.args[0], [*prefix, sys.executable, "-m", "agenscan", *ARGV])
+            self.assertEqual(real.kwargs["env"][cli.ISOLATED_ENV], "1")
+            self.assertNotIn("stdout", real.kwargs)  # output is not captured
+        self.assertEqual(cli.MAC_PROFILE, "(version 1)(allow default)(deny network*)")
+
+    def test_isolate_unavailable_exits_2(self):
+        msg = "error: --isolate is not available on this system. Use airplane mode.\n"
+        cases = [("win32", {"unshare": "/x"}), ("linux", {}), ("darwin", {})]
+        for platform, which in cases:
+            run = mock.Mock()
+            code, err = run_main(platform, which, run)
+            self.assertEqual((code, err), (2, msg))
+            run.assert_not_called()
+
+    def test_isolate_tool_fails_at_run_time_exits_2(self):
+        run = mock.Mock(return_value=mock.Mock(returncode=1))  # unshare: user namespaces disabled
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, run)
+        self.assertEqual(code, 2)
+        self.assertIn("--isolate is not available", err)
+        self.assertEqual(run.call_count, 1)  # the scan did not start
+
+    def test_child_does_not_run_again(self):
+        run = mock.Mock()
+        with mock.patch.object(cli, "_scan", return_value=7) as scan:
+            code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: "1"})
+        run.assert_not_called()
+        scan.assert_called_once()  # it runs the scan itself, under its own guard
+        self.assertEqual(code, 7)
