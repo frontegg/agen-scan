@@ -324,6 +324,22 @@ class WriteTest(Base):
         self.assertEqual(code, 130)
         self.assertEqual(os.listdir(self.out), [])
 
+    def test_old_forensic_folder_gets_a_warning(self):
+        old = os.path.join(self.out, "forensic")
+        os.makedirs(old)
+        with open(os.path.join(old, "index.html"), "w") as fh:
+            fh.write("old")
+        warning = (f"warning: {self.out}/forensic is from an earlier run and holds prompt text. "
+                   "Delete it before you share this folder.")
+        code, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.splitlines().count(warning), 1)
+        self.assertTrue(os.path.exists(os.path.join(old, "index.html")))  # not deleted
+        shutil.rmtree(old)
+        code, err = self.scan()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("forensic is from an earlier run", err)
+
     def scan_forensic(self, patch_target, **kw):
         with mock.patch(patch_target, **kw):
             return self.scan("--forensic")

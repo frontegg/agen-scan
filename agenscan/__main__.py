@@ -106,6 +106,9 @@ def _fetch(args) -> int:
     except (claude_api.ApiError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
+    except OSError as exc:  # the client turns network errors into ApiError: this is a local write
+        print(f"error: cannot write {exc.filename or args.out}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     for note in manifest["notes"]:
         print(f"note: {note}", file=sys.stderr)
     print(f"fetched {manifest['chats']} chats and {manifest['sessions']} sessions into {args.out} "
@@ -310,6 +313,9 @@ def _guarded_scan(args, run: _Run) -> int:
     if args.forensic:
         print(f"wrote {lab}/index.html: {counts['pages']} conversation pages, {counts['findings']} matches, "
               f"{counts['calls']} tool calls. These pages hold prompt text and secrets.", file=sys.stderr)
+    elif os.path.lexists(lab):
+        print(f"warning: {args.out}/forensic is from an earlier run and holds prompt text. "
+              "Delete it before you share this folder.", file=sys.stderr)
     sev = doc["summary"]["by_severity"]
     print(f"{doc['totals']['findings']} findings: {sev['critical']} critical, {sev['high']} high, "
           f"{sev['medium']} medium, {sev['low']} low")
@@ -408,15 +414,33 @@ def _run_isolated(argv: list) -> int:
     if probe is None or probe.returncode != 0:
         _err(unavailable)
         return 2
-    env = {**os.environ, ISOLATED_ENV: str(os.getpid())}
-    try:
-        code = subprocess.run([*prefix, sys.executable, "-m", "agenscan", *argv], env=env, check=False).returncode
+    env = _child_env()
+    try:  # -P: the cwd is not put on sys.path, so a folder named agenscan there is never imported
+        child = subprocess.Popen([*prefix, sys.executable, "-P", "-m", "agenscan", *argv], env=env)
     except KeyboardInterrupt:
         return _interrupted()
     except OSError:
         _err(unavailable)
         return 2
+    try:
+        code = child.wait()
+    except KeyboardInterrupt:
+        # The terminal sent SIGINT to the child too: wait until it removes its temp files. A second Ctrl-C stops the wait.
+        try:
+            child.wait()
+        except KeyboardInterrupt:
+            pass
+        return _interrupted()
     return 128 - code if code < 0 else code  # killed by signal N: the shell code 128 + N
+
+
+def _child_env() -> dict:
+    """The child's environment: the marker, and the folder of this agenscan first on PYTHONPATH."""
+    env = {**os.environ, ISOLATED_ENV: str(os.getpid())}
+    root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
+    old = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = root + os.pathsep + old if old else root
+    return env
 
 
 def _interrupted() -> int:

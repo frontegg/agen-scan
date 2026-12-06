@@ -3,8 +3,11 @@ import io
 import os
 import sys
 import unittest
+import subprocess
+import tempfile
 from unittest import mock
 
+import agenscan
 from agenscan import __main__ as cli
 
 HEADER = ("Inter-|   Receive                            |  Transmit\n"
@@ -15,12 +18,21 @@ ARGV = ["scan", "--claude-export", "x", "--isolate", "--out", "o"]
 OK = mock.Mock(returncode=0)
 
 
-def run_main(platform, which, run, env=None):
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
+
+
+def child(*codes):
+    """A Popen mock whose process `wait()` returns, or raises, each item of `codes` in turn."""
+    return mock.Mock(return_value=mock.Mock(wait=mock.Mock(side_effect=list(codes))))
+
+
+def run_main(platform, which, run, env=None, popen=None):
     err = io.StringIO()
-    clean = {k: v for k, v in os.environ.items() if k != cli.ISOLATED_ENV}
+    clean = {k: v for k, v in os.environ.items() if k not in (cli.ISOLATED_ENV, "PYTHONPATH")}
     with mock.patch.object(sys, "platform", platform), \
             mock.patch("shutil.which", side_effect=lambda n: which.get(n)), \
             mock.patch("subprocess.run", run), \
+            mock.patch("subprocess.Popen", popen or child(0)), \
             mock.patch.dict(os.environ, {**clean, **(env or {})}, clear=True), \
             contextlib.redirect_stderr(err):
         return cli.main(list(ARGV)), err.getvalue()
@@ -31,31 +43,89 @@ class IsolateTest(unittest.TestCase):
         for platform, tool, prefix in (
                 ("linux", "unshare", ["unshare", "-rn"]),
                 ("darwin", "sandbox-exec", ["sandbox-exec", "-p", cli.MAC_PROFILE])):
-            run = mock.Mock(side_effect=[OK, mock.Mock(returncode=4)])
-            code, _ = run_main(platform, {tool: "/bin/" + tool}, run)
+            run, popen = mock.Mock(return_value=OK), child(4)
+            code, _ = run_main(platform, {tool: "/bin/" + tool}, run, popen=popen)
             self.assertEqual(code, 4)  # the child's exit code passes through
-            probe, real = run.call_args_list
+            (probe,), (real,) = run.call_args_list, popen.call_args_list
             self.assertEqual(probe.args[0][:len(prefix)], prefix)
-            self.assertEqual(real.args[0], [*prefix, sys.executable, "-m", "agenscan", *ARGV])
+            # -P: the cwd is not on sys.path, so a folder named agenscan there is not imported
+            self.assertEqual(real.args[0], [*prefix, sys.executable, "-P", "-m", "agenscan", *ARGV])
             self.assertEqual(real.kwargs["env"][cli.ISOLATED_ENV], str(os.getpid()))
+            self.assertEqual(real.kwargs["env"]["PYTHONPATH"], ROOT)
             self.assertNotIn("stdout", real.kwargs)  # output is not captured
         self.assertEqual(cli.MAC_PROFILE, "(version 1)(allow default)(deny network*)")
+
+    def test_child_imports_the_running_package_not_the_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "agenscan"))
+            open(os.path.join(tmp, "agenscan", "__init__.py"), "w").close()
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                for before, after in ((None, ROOT), ("/x" + os.pathsep + "/y", ROOT + os.pathsep + "/x" + os.pathsep + "/y")):
+                    popen = child(0)
+                    env = {} if before is None else {"PYTHONPATH": before}
+                    code, _ = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), env, popen)
+                    self.assertEqual(code, 0)
+                    (real,) = popen.call_args_list
+                    self.assertIn("-P", real.args[0])
+                    self.assertEqual(real.kwargs["env"]["PYTHONPATH"], after)
+                    self.assertNotEqual(os.path.realpath(ROOT), os.path.realpath(tmp))
+            finally:
+                os.chdir(cwd)
+
+    def test_real_child_ignores_a_decoy_package_in_the_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "agenscan"))
+            open(os.path.join(tmp, "agenscan", "__init__.py"), "w").close()
+            with open(os.path.join(tmp, "agenscan", "__main__.py"), "w") as fh:
+                fh.write("print('decoy')\n")
+            env = {**os.environ, "PYTHONPATH": ROOT}
+            env.pop(cli.ISOLATED_ENV, None)
+            run = [sys.executable, "-m", "agenscan", "--version"]
+            plain = subprocess.run(run, cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(plain.stdout.strip(), "decoy")  # without -P the cwd wins
+            safe = subprocess.run([sys.executable, "-P", *run[1:]], cwd=tmp, env=env, capture_output=True,
+                                  text=True, timeout=60)
+            self.assertEqual(safe.returncode, 0, safe.stderr)
+            self.assertIn(agenscan.__version__, safe.stdout)
+            self.assertNotIn("decoy", safe.stdout)
+
+    def test_ctrl_c_waits_for_the_child(self):
+        popen = child(KeyboardInterrupt, 130)
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), popen=popen)
+        self.assertEqual(code, 130)
+        self.assertEqual(err, "interrupted: the report is not complete. Run the scan again.\n")
+        self.assertEqual(popen.return_value.wait.call_count, 2)  # it waited again: the child cleans up its temp files
+
+    def test_second_ctrl_c_stops_the_wait(self):
+        popen = child(KeyboardInterrupt, KeyboardInterrupt)
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), popen=popen)
+        self.assertEqual(code, 130)
+        self.assertEqual(err, "interrupted: the report is not complete. Run the scan again.\n")
+
+    def test_child_start_failure_exits_2(self):
+        popen = mock.Mock(side_effect=OSError("no such file"))
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), popen=popen)
+        self.assertEqual((code, err), (2, cli.UNAVAILABLE + "\n"))
 
     def test_isolate_unavailable_exits_2(self):
         msg = "error: --isolate is not available on this system. Use airplane mode.\n"
         cases = [("win32", {"unshare": "/x"}), ("linux", {}), ("darwin", {})]
         for platform, which in cases:
-            run = mock.Mock()
-            code, err = run_main(platform, which, run)
+            run, popen = mock.Mock(), child(0)
+            code, err = run_main(platform, which, run, popen=popen)
             self.assertEqual((code, err), (2, msg))
             run.assert_not_called()
+            popen.assert_not_called()
 
     def test_isolate_tool_fails_at_run_time_exits_2(self):
-        run = mock.Mock(return_value=mock.Mock(returncode=1))  # unshare: user namespaces disabled
-        code, err = run_main("linux", {"unshare": "/bin/unshare"}, run)
+        run, popen = mock.Mock(return_value=mock.Mock(returncode=1)), child(0)  # unshare: user namespaces disabled
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, run, popen=popen)
         self.assertEqual(code, 2)
         self.assertIn("--isolate is not available", err)
-        self.assertEqual(run.call_count, 1)  # the scan did not start
+        self.assertEqual(run.call_count, 1)
+        popen.assert_not_called()  # the scan did not start
 
     def test_child_does_not_run_again(self):
         run = mock.Mock()
@@ -68,10 +138,10 @@ class IsolateTest(unittest.TestCase):
 
     def test_stale_marker_is_ignored(self):
         for value in ("1", "", "abc", str(os.getpid())):  # own pid is not the parent pid
-            run = mock.Mock(side_effect=[OK, mock.Mock(returncode=0)])
-            code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: value})
+            run, popen = mock.Mock(return_value=OK), child(0)
+            code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: value}, popen=popen)
             self.assertEqual(code, 0)
-            self.assertEqual(run.call_count, 2)  # it isolated as normal
+            self.assertEqual((run.call_count, popen.call_count), (1, 1))  # it isolated as normal
 
     def test_child_with_network_interfaces_exits_2(self):
         run = mock.Mock()
@@ -85,16 +155,16 @@ class IsolateTest(unittest.TestCase):
         run.assert_not_called()
 
     def test_child_killed_by_signal(self):
-        run = mock.Mock(side_effect=[OK, mock.Mock(returncode=-9)])
-        code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run)
+        code, _ = run_main("linux", {"unshare": "/bin/unshare"}, mock.Mock(return_value=OK), popen=child(-9))
         self.assertEqual(code, 137)
 
     def test_ctrl_c_during_probe(self):
-        run = mock.Mock(side_effect=KeyboardInterrupt)
-        code, err = run_main("linux", {"unshare": "/bin/unshare"}, run)
+        run, popen = mock.Mock(side_effect=KeyboardInterrupt), child(0)
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, run, popen=popen)
         self.assertEqual(code, 130)
         self.assertEqual(err, "interrupted: the report is not complete. Run the scan again.\n")
         self.assertEqual(run.call_count, 1)
+        popen.assert_not_called()
 
 
 @unittest.skipUnless(os.environ.get("AGEN_SCAN_ISOLATE_SMOKE") == "1", "set AGEN_SCAN_ISOLATE_SMOKE=1 to run")
