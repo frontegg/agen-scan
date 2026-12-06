@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import asdict
 from html import escape
 
-from . import __version__
+from . import classifier as model_lib
 from .analyze import Result, file_id, risk_score, summarize
 from .branding import MODULES, SITE, font_css, logo
 from .remediation import CATEGORY_TITLES, build_plan, rule_title
@@ -46,7 +46,7 @@ h1{font:300 54px/1.06 var(--display);letter-spacing:-.02em;margin:0 0 16px}
 h1 em,.g{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 h2{font:400 30px/1.15 var(--display);letter-spacing:-.01em;margin:0 0 6px}
 h3{font:500 11.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin:0 0 14px}
-p{margin:6px 0}.mute{color:var(--mute)}.soft{color:var(--soft)}.lead{font-size:18px;color:var(--soft);max-width:60ch}
+p{margin:6px 0}.mute{color:var(--mute)}.soft{color:var(--soft)}.lead{font-size:18px;color:var(--soft);max-width:60ch}.scopenote{font-size:14px;max-width:70ch}
 section.band{padding:56px 0 0}.sub{color:var(--soft);margin:0 0 22px;max-width:70ch}
 .view{display:none;scroll-margin-top:64px;padding-top:36px}.view:target{display:block}
 details{scroll-margin-top:72px}main:has(.view:target) #overview{display:none}
@@ -155,14 +155,109 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return f'<div class="wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
-def _state_copy(row: dict, model: dict) -> str:
-    """The sentence for a category row that has no finding. It never says "None found" for an unchecked row."""
-    if row["state"] == "none_found":
-        return "None found."
-    if row["state"] == "sampled":
-        return (f"Checked {model['classified']} of {model['eligible']} conversations. "
-                "None found in that sample.")
-    return "Not scanned. The local model was off."
+NOT_SCANNED = {
+    "not_installed": "Not scanned. Install agenscan[model] for the local model.",
+    "off": "Not scanned. The local model was off (--model off).",
+    "no_model_in_release": "Not scanned. This release has no local model.",
+}
+NOT_COVERED = "Not covered in this version (the local model did not pass the quality check)."
+DISABLED = "Not checked in this version (turned off after release)."
+PARTIAL_MODEL = {"not_scanned": "not scanned", "not_covered": "not covered", "disabled": "not checked"}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n:,} {word}" + ("" if n == 1 else "s")
+
+
+RULE_NAMES = {
+    "personal_data": "SSN, Israeli ID, email lists",
+    "financial_data": "payment card number, IBAN",
+    "source_code": "code blocks",
+}
+MODEL_MEDIUM = ('Local model findings are medium, so they do not feed the "Sensitive data" or '
+                '"Spread across users" drivers.')
+UNCHECKED = ("not_scanned", "not_covered", "disabled")
+SCOPE_LINE = "Score from rules and connectors. Local model findings are listed, not scored."
+
+
+def _unchecked(doc: dict) -> int:
+    """Rows that no detector checked: the model's value is not_scanned, not_covered or disabled."""
+    return sum(1 for v in doc["summary"]["by_category"].values() if v["state"] in UNCHECKED)
+
+
+def _scope_line(doc: dict) -> str:
+    n = _unchecked(doc)
+    total = len(doc["summary"]["by_category"])
+    return SCOPE_LINE + (f" {n} of {total} categories not checked." if n else "")
+
+
+def _errors_note(model: dict) -> str:
+    n = model["errors"]
+    return f" ({n:,} message{'' if n == 1 else 's'} could not be scored)" if n else ""
+
+
+def _state_copy(row: dict, model: dict, category: str = "") -> str:
+    """The sentence for a category row (design §4.8). It never says plain "None found" for a row that the model
+    checked with errors, and never for a row that no detector checked."""
+    state, detectors = row["state"], row["detectors"]
+    checked = detectors.get("model") in ("found", "none_found")
+    errors = _errors_note(model) if checked else ""
+    if state == "found":
+        which = [name for key, name in (("rule", "rules"), ("model", "local model")) if detectors.get(key) == "found"]
+        text = f"{_plural(row['conversations'], 'conversation')} ({'both' if len(which) == 2 else which[0]})"
+        if detectors.get("model") in PARTIAL_MODEL:  # a model label that did not scan
+            text += f". Local model: {PARTIAL_MODEL[detectors['model']]}."
+        return text + errors
+    if state == "none_found":
+        if not checked:
+            return "None found."
+        gate = model["labels"].get(category) or {}
+        text = "None found in user messages."
+        if gate.get("recall") is not None and gate.get("n_pos") is not None:
+            text += (f" The local model finds about {round(gate['recall'] * 10)} in 10 such conversations "
+                     f"(checked on {gate['n_pos']:,}).")
+        return text + errors
+    if state == "partial":
+        rules = RULE_NAMES.get(category)
+        return (f"None found by the rules{f' ({rules})' if rules else ''}. "
+                f"Local model: {PARTIAL_MODEL[detectors['model']]}.")
+    if state == "not_covered":
+        return NOT_COVERED
+    if state == "disabled":
+        return DISABLED
+    return NOT_SCANNED.get(row["reason"], NOT_SCANNED["off"])
+
+
+def _coverage_model(model: dict) -> str:
+    """The coverage line of the local model (design §4.8), or the not-scanned sentence."""
+    if not model["enabled"]:
+        return NOT_SCANNED.get(model["reason"], NOT_SCANNED["off"])
+    head = f"Local model {model_lib.MODEL_NAME}, agenscan-model {model['agenscan_model']} ({model['gate_set']} check): "
+    tail = "The local model does not read files, project documents or tool results."
+    if model["skipped"]:  # loaded, but no category is covered: scoring was skipped
+        return (f"{head}{_plural(model['user_records'], 'user message')} not scored, because no category is "
+                f"covered in this version. {tail}")
+    return (f"{head}{_plural(model['user_records'], 'user message')}: "
+            f"{model['scored']:,} scored, {model['empty']:,} with no readable text, "
+            f"{_plural(model['errors'], 'error')}; {model['cut']:,} cut (over {model_lib.MAX_CHUNKS} chunks or "
+            f"{model_lib.MAX_CHARS:,} characters). {tail}")
+
+
+def model_finding_text(finding: dict, model: dict) -> str:
+    """How a model finding reads (design §4.8): the score, the threshold, and that it has no evidence."""
+    label = (model.get("labels") or {}).get(finding["category"]) or {}
+    return model_text(finding.get("score"), label.get("threshold"))
+
+
+def model_text(score, threshold) -> str:
+    text = "local model label"
+    if score is not None:
+        text += f", score {score:.2f}"
+    if threshold is not None:
+        text += f" (threshold {round(threshold, 2):g}; a score, not a probability)"
+    else:
+        text += " (a score, not a probability)"
+    return text + ", no evidence or mask"
 
 
 def _sev(s: str) -> str:
@@ -173,14 +268,14 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
           forensic: bool = False) -> dict:
     summary = summarize(result)
     plan = build_plan(summary, bool(result.mcp_servers))
+    from . import __version__  # read at run time
     model = result.model
     coverage = {
         "rules": f"{result.records} of {result.records} records that the readers returned (100%)",
-        "model": (f"{model['classified']} of {model['eligible']} eligible conversations"
-                  if model["enabled"] else "off"),
+        "model": _coverage_model(model),
     }
     return {
-        "tool": "agen-scan", "version": __version__,
+        "schema_version": 2, "tool": "agen-scan", "version": __version__,
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "inputs": inputs,
         "totals": {"records": result.records, "conversations": result.conversations, "users": result.users,
@@ -191,7 +286,8 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "mcp_servers": result.mcp_servers, "tools": dict(result.tools.most_common(50)),
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
-        "findings": [asdict(f) for f in result.findings],
+        # `top` is for the forensic page only: findings.json does not hold it.
+        "findings": [{k: v for k, v in asdict(f).items() if k != "top"} for f in result.findings],
         "html_findings_omitted": max(0, len(result.findings) - max_findings),
     }
 
@@ -323,9 +419,10 @@ def to_html(doc: dict) -> str:
         title = f'<a href="#findings">{_e(CATEGORY_TITLES.get(k, k))}</a>'
         if v["state"] != "found":
             return (f'<div class="catrow"><div class="row">{title}'
-                    f'<span class="mute">{_e(_state_copy(v, doc["model"]))}</span></div></div>')
+                    f'<span class="mute">{_e(_state_copy(v, doc["model"], k))}</span></div></div>')
         return (f'<div class="catrow"><div class="row">{title}'
-                f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users</span></div>'
+                f'<span>{_sev(v["worst"])} &nbsp;<b>{_num(v["findings"])}</b> findings · {_e(v["users"])} users · '
+                f'{_e(_state_copy(v, doc["model"], k))}</span></div>'
                 f'<div class="bar"><i class="bg-{_e(v["worst"])}" style="width:{max(2, 100 * v["findings"] // top_cat)}%"></i></div>'
                 f"</div>")
     cats = "".join(cat_row(k, v) for k, v in s["by_category"].items())
@@ -354,8 +451,11 @@ def to_html(doc: dict) -> str:
             conv = f'<code>{_e(f["conversation_id"][:13])}</code>'
             if lab:
                 conv = f'<a href="forensic/c/{_e(file_id(f["source"], f["conversation_id"]))}.html">Open conversation</a>'
+            mask = f'<code>{_e(f["mask"])}</code>'
+            if f["detector"] == "model":
+                mask = _e(model_finding_text(f, doc["model"]))
             rows.append([_e(f["user"]), _e(f["timestamp"][:10]), _e(f["role"].replace("_", " ")),
-                         f'<code>{_e(f["tool_name"])}</code>', _e(f["count"]), f'<code>{_e(f["mask"])}</code>', conv])
+                         f'<code>{_e(f["tool_name"])}</code>', _e(f["count"]), mask, conv])
         more = v["findings"] - len(rows)
         rules_html += (f'<details id="rule-{_e(k)}"><summary>{_sev(v["severity"])} &nbsp;{_e(rule_title(k))} · '
                        f'{_num(v["findings"])} findings · {_num(v["distinct_values"])} distinct · {_e(v["users"])} users'
@@ -392,9 +492,11 @@ def to_html(doc: dict) -> str:
     if doc["totals"]["truncated_records"]:
         limits.append(f'{doc["totals"]["truncated_records"]} records were longer than the scan limit. '
                       "Only their first part was scanned.")
-    if doc["model"].get("context_overflow"):
-        limits.append(f'The local model did not see the whole text of {doc["model"]["context_overflow"]} '
-                      "conversations.")
+    cut = doc["model"].get("cut", 0)
+    if cut:
+        limits.append(f"{_plural(cut, 'user message')} {'was' if cut == 1 else 'were'} cut for the local model "
+                      f"(over {model_lib.MAX_CHUNKS} chunks or {model_lib.MAX_CHARS:,} characters). The local "
+                      "model did not read the text after the cut.")
     if doc.get("placeholders_ignored"):
         limits.append(f'{doc["placeholders_ignored"]} secret matches looked like documentation placeholders. '
                       "They are not counted.")
@@ -402,13 +504,30 @@ def to_html(doc: dict) -> str:
                    + "".join(f"<li>{_e(w)}</li>" for w in limits) + "</ul></div>") if limits else ""
     omitted = (f'<p class="mute">{_e(doc["html_findings_omitted"])} more findings are in findings.json.</p>'
                if doc["html_findings_omitted"] else "")
-    model_note = ("The local model was off. Only the rules ran." if not doc["model"]["enabled"] else
-                  f'Local model {_e(doc["model"]["model"])}: {_e(doc["coverage"]["model"])}. '
-                  f'Invalid answers rejected: {_e(doc["model"]["invalid"])}. Errors: {_e(doc["model"]["errors"])}.')
+    model_note = f'Local model: {_e(doc["coverage"]["model"])}' if not doc["model"]["enabled"] else \
+        _e(doc["coverage"]["model"])
     lab_note = ('<div class="note"><b>Forensic lab.</b> Each finding opens in its conversation: '
                 '<a href="forensic/index.html">forensic/index.html</a>. Tool calls with user, time and URL: '
                 '<a href="forensic/connectors.html">forensic/connectors.html</a>. Those pages hold prompt text '
                 "and secrets. Keep them on this machine.</div>") if lab else ""
+    gate_html = ""
+    if doc["model"]["enabled"]:
+        def band(row: dict, key: str) -> str:
+            if row.get(key) is None:
+                return "—"
+            lo, hi = row.get(f"{key}_low"), row.get(f"{key}_high")
+            return f"{row[key]:.2f}" + (f" ({lo:.2f} to {hi:.2f})" if lo is not None and hi is not None else "")
+        gate_rows = [[_e(CATEGORY_TITLES.get(k, k)), _e(band(g, "precision")), _e(band(g, "recall")),
+                      _e(g["n_pos"] if g["n_pos"] is not None else "—"),
+                      _e(g["n_flagged"] if g["n_flagged"] is not None else "—"), _e(g["gate"])]
+                     for k, g in doc["model"]["labels"].items()]
+        gate_set = ("a hand-labelled set" if doc["model"]["gate_set"] == "hand-labelled"
+                    else "a synthetic set (not checked by people)")
+        gate_html = ('<h2 style="margin-top:36px">Local model quality check</h2>'
+                     f'<p class="sub">Each label was checked on {gate_set}. Precision and recall show the '
+                     "95% interval where the set is large enough. A label that does not pass is not covered.</p>"
+                     + _table(["Category", "Precision", "Recall", "Positives (n_pos)", "Flagged (n_flagged)", "Gate"],
+                              gate_rows))
     score_rows = [[_e(d["name"]), f'{_e(d["points"])} / {_e(d["max"])}', _e(d["detail"])] for d in risk["drivers"]]
     back = '<p class="back"><a href="#overview">&larr; Overview</a></p>'
     level_line = {"critical": "Act this week.", "high": "Act this month.", "medium": "Plan the controls.",
@@ -430,6 +549,7 @@ def to_html(doc: dict) -> str:
 <p class="lead">AgenScan read what your people and their assistants sent to AI. It found
 {_num(sev["critical"])} critical and {_num(sev["high"])} high findings, and {_num(len(third))} connectors that give
 assistants access to your systems.</p>
+<p class="scopenote mute">{_e(_scope_line(doc))}</p>
 <div class="scope"><div><b>{_num(t["users"])}</b><span>users</span></div>
 <div><b>{_num(t["conversations"])}</b><span>conversations</span></div>
 <div><b>{_num(t["records"])}</b><span>records scanned</span></div></div>
@@ -497,13 +617,13 @@ browser step. Only the host is shown here.</p>
 {_table(["When", "Area", "Action", "Agen.co module", "Because"], plan)}</section>
 
 <section class="view" id="coverage">{back}<p class="eyebrow">Drill-down</p><h2>Coverage and method</h2>
-<div class="note"><b>Coverage.</b> Rules: {_e(doc["coverage"]["rules"])}. {model_note}</div>{limits_html}
+<div class="note"><b>Coverage.</b> Rules: {_e(doc["coverage"]["rules"])}. {model_note}</div>{limits_html}{gate_html}
 <h2 style="margin-top:36px">Input and parser coverage</h2>
 {_table(["Input", "Files", "Conversations", "Records", "Skipped", "Unrecognized", "Unrecognized shapes"], stats)}
 <h2 style="margin-top:36px">How the risk score is built</h2>
 <p class="sub">The score is the sum of four drivers. It is a model of this tool, not a standard. A count driver
 grows with the logarithm of the count, so that one large number does not hide the others. Levels: 0 to 24 low,
-25 to 49 medium, 50 to 74 high, 75 to 100 critical.</p>
+25 to 49 medium, 50 to 74 high, 75 to 100 critical. {_e(MODEL_MEDIUM)}</p>
 {_table(["Driver", "Points", "From"], score_rows)}</section>
 
 <footer>{mark}<span>AgenScan is open source, by Agen.co. It ran on this machine. It sent no data to Agen.co or to
@@ -514,14 +634,17 @@ def to_markdown(doc: dict) -> str:
     t, s = doc["totals"], doc["summary"]
     lines = ["# AI usage risk assessment", "",
              f"Generated {doc['generated_at']} by agen-scan {doc['version']}. No prompt text is in this file.", "",
+             _scope_line(doc), "",
              f"- Users: {t['users']}", f"- Conversations: {t['conversations']}", f"- Records scanned: {t['records']}",
              f"- Findings: {t['findings']} (critical {s['by_severity']['critical']}, high {s['by_severity']['high']})",
              f"- Coverage, rules: {doc['coverage']['rules']}", f"- Coverage, local model: {doc['coverage']['model']}",
              "", "## Risk by category", "", "| Category | State | Worst | Conversations | Users |", "|---|---|---|---|---|"]
     for k, v in s["by_category"].items():
-        state = "Found" if v["state"] == "found" else _state_copy(v, doc["model"])
+        state = _state_copy(v, doc["model"], k)
         lines.append(f"| {CATEGORY_TITLES.get(k, k)} | {state} | {v['worst'] or '—'} | {v['conversations']} "
                      f"| {v['users']} |")
+    lines += ["", "## How the risk score is built", "",
+              f"Risk score {doc['risk']['score']} of 100 ({doc['risk']['level']}). {MODEL_MEDIUM}"]
     lines += ["", "## Remediation plan", "", "| When | Area | Action |", "|---|---|---|"]
     for a in doc["plan"]:
         lines.append(f"| {a['horizon']} | {a['category']} | {a['action']} |")

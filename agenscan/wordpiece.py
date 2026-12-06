@@ -44,6 +44,22 @@ def _is_cjk(cp: int) -> bool:
             or 0xF900 <= cp <= 0xFAFF or 0x2F800 <= cp <= 0x2FA1F)  # 0x2B920, not 0x2B820: as Rust
 
 
+def _piece(ch: str) -> tuple[str, bool]:
+    """A non-ASCII character → (its normalized characters before the Mn filter, whether one is a combining mark)."""
+    cp = ord(ch)
+    if cp == 0xFFFD or _is_control(ch):
+        return "", False
+    if _is_whitespace(ch):
+        return " ", False
+    piece = unicodedata.normalize("NFD", ch.lower())
+    if _is_cjk(cp):
+        piece = " " + piece + " "
+    return piece, any(unicodedata.combining(c) for c in piece)
+
+
+_PIECES: dict[str, tuple[str, bool]] = {}
+
+
 def _expect(value, want, what: str) -> None:
     if value != want:
         raise ValueError(f"tokenizer.json: {what} must be {want!r}, got {value!r}")
@@ -80,37 +96,76 @@ class WordPiece:
         pattern = "|".join(re.escape(t) for t in sorted(added, key=len, reverse=True))
         self._added_re = re.compile(pattern) if added else None
 
-    def _normalize(self, text: str) -> str:
-        out = []
-        for ch in text:
-            cp = ord(ch)
-            if cp == 0 or cp == 0xFFFD or _is_control(ch):
+    @staticmethod
+    def _normalize(text: str) -> tuple[str, list[int]]:
+        """The normalized text, and for each of its characters the index of the input character it comes from.
+
+        One character at a time, as Rust: str.lower() would apply the Final_Sigma rule (Σ → ς). NFD
+        decomposes each character alone; the canonical order of combining marks is then made over the whole
+        text (a stable sort of each run of marks by combining class), so the result is NFD of the whole text.
+        The origins always ascend: a sorted run of marks keeps the origins of its places.
+        """
+        chars: list[str] = []
+        origins: list[int] = []
+        reorder = False
+        for index, ch in enumerate(text):
+            if ch < "\x80":
+                if ch in " \t\n\r":
+                    chars.append(" ")
+                elif " " < ch < "\x7f":  # other ASCII controls are removed
+                    chars.append(ch.lower())
+                else:
+                    continue
+                origins.append(index)
                 continue
-            if _is_whitespace(ch):
-                out.append(" ")
-            elif _is_cjk(cp):
-                out.append(" " + ch + " ")
-            else:
-                out.append(ch)
-        # One character at a time, as Rust: str.lower() would apply the Final_Sigma rule (Σ → ς).
-        text = unicodedata.normalize("NFD", "".join(c.lower() for c in "".join(out)))
-        return "".join(c for c in text if unicodedata.category(c) != "Mn")
+            hit = _PIECES.get(ch)
+            if hit is None:
+                hit = _piece(ch)
+                if len(_PIECES) < _CACHE_LIMIT:
+                    _PIECES[ch] = hit
+            piece, marks = hit
+            if piece:
+                chars.extend(piece)
+                origins.extend([index] * len(piece))
+                reorder = reorder or marks
+        i, n = 0, len(chars)
+        while reorder and i < n:  # canonical order across characters
+            if unicodedata.combining(chars[i]) == 0:
+                i += 1
+                continue
+            j = i
+            while j < n and unicodedata.combining(chars[j]) != 0:
+                j += 1
+            if j - i > 1:
+                run = sorted(zip(chars[i:j], origins[i:j]), key=lambda pair: unicodedata.combining(pair[0]))
+                chars[i:j] = [c for c, _ in run]
+                origins[i:j] = sorted(origins[i:j])  # the run keeps its places: origins stay ascending
+            i = j
+        keep = [k for k, c in enumerate(chars) if c < "\x80" or unicodedata.category(c) != "Mn"]
+        return "".join(chars[k] for k in keep), [origins[k] for k in keep]
 
     @staticmethod
-    def _pretokenize(text: str) -> list[str]:
+    def _pretokenize(text: str) -> list[tuple[int, int]]:
+        """The (start, end) of each word of the normalized text: split on whitespace, then around punctuation."""
         words = []
-        for word in text.split():
-            current = []
-            for ch in word:
-                if _is_punctuation(ch):
-                    if current:
-                        words.append("".join(current))
-                        current = []
-                    words.append(ch)
-                else:
-                    current.append(ch)
-            if current:
-                words.append("".join(current))
+        start, n = 0, len(text)
+        while start < n:
+            if text[start].isspace():  # as str.split()
+                start += 1
+                continue
+            end = start
+            while end < n and not text[end].isspace():
+                end += 1
+            current = start
+            for k in range(start, end):
+                if _is_punctuation(text[k]):
+                    if current < k:
+                        words.append((current, k))
+                    words.append((k, k + 1))
+                    current = k + 1
+            if current < end:
+                words.append((current, end))
+            start = end
         return words
 
     def _word_ids(self, word: str) -> list[int]:
@@ -138,19 +193,28 @@ class WordPiece:
             self._cache[word] = ids
         return ids
 
-    def _encode_plain(self, text: str, ids: list[int]) -> None:
-        for word in self._pretokenize(self._normalize(text)):
-            ids.extend(self._word_ids(word))
+    def _encode_plain(self, text: str, base: int, out: list) -> None:
+        norm, origins = self._normalize(text)
+        for start, end in self._pretokenize(norm):
+            span_start, span_end = base + origins[start], base + origins[end - 1] + 1
+            for token in self._word_ids(norm[start:end]):
+                out.append((token, span_start, span_end))
 
-    def encode(self, text: str) -> list[int]:
-        ids: list[int] = []
+    def encode_spans(self, text: str) -> list[tuple[int, int, int]]:
+        """(id, start, end) per token: `text[start:end]` holds the word (or added token) the id comes from.
+
+        The tokens of one word share its span. `encode()` is this without the spans: one code path."""
+        out: list[tuple[int, int, int]] = []
         if self._added_re is None:
-            self._encode_plain(text, ids)
-            return ids
+            self._encode_plain(text, 0, out)
+            return out
         pos = 0
         for match in self._added_re.finditer(text):
-            self._encode_plain(text[pos:match.start()], ids)
-            ids.append(self._added[match.group()])
+            self._encode_plain(text[pos:match.start()], pos, out)
+            out.append((self._added[match.group()], match.start(), match.end()))
             pos = match.end()
-        self._encode_plain(text[pos:], ids)
-        return ids
+        self._encode_plain(text[pos:], pos, out)
+        return out
+
+    def encode(self, text: str) -> list[int]:
+        return [token for token, _, _ in self.encode_spans(text)]

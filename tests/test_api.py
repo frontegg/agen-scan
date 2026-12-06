@@ -1,11 +1,17 @@
+import contextlib
+import errno
+import io
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
+from agenscan import __main__ as cli
 from agenscan import claude_api
 from agenscan.readers import claude_api_dump
 from agenscan.records import InputError
@@ -178,6 +184,20 @@ class ApiTest(unittest.TestCase):
         with self.assertRaises(claude_api.ApiError):
             c.get("/v1/compliance/apps/chats")
         self.assertEqual(len(self.sleeps), 1)
+
+    def test_write_error_is_exit_2_without_traceback(self):
+        def full(path, doc):
+            raise OSError(errno.ENOSPC, "No space left on device", path)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "dump")
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {claude_api.KEY_ENV: "test-key"}), \
+                    mock.patch.object(claude_api, "_write", full), \
+                    contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["fetch-claude", "--out", out, "--base-url", self.base])
+        self.assertEqual(code, 2)
+        self.assertRegex(err.getvalue(), r"(?m)^error: cannot write " + re.escape(out) + r"\S*: No space left on device$")
+        self.assertNotIn("Traceback", err.getvalue())
 
     def test_dump_reader_rejects_other_folders(self):
         with tempfile.TemporaryDirectory() as tmp:

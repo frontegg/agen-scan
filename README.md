@@ -8,9 +8,12 @@ Claude. It finds secrets, personal data, financial data and other confidential
 material. It shows which connectors and internet hosts the assistants called.
 It writes a CISO dashboard with a risk score, an action plan and drill-downs.
 
-**No data leaves the machine.** Detection uses open rules and a local model
-through [Ollama](https://ollama.com). The scan runs on a Docker network with
-no route to the internet. No other AI service sees the data.
+**The scan runs on this machine.** Detection uses open rules and an optional
+local model: a small classifier (about 30 MB) that runs with numpy on one CPU
+core. No AI service sees the data. During a scan, a guard in the scan process
+blocks network and process calls from Python code and stops the scan (exit 4).
+[Safety design](#safety-design) tells what the guard does not cover and how to
+check a scan yourself.
 
 > **Status: 1.0.0 in development; tag v0.1.0 = the Ollama release.**
 > Licence: Apache-2.0.
@@ -23,6 +26,7 @@ no route to the internet. No other AI service sees the data.
 - [Requirements](#requirements)
 - [Three ways to get the data](#three-ways-to-get-the-data)
 - [Quick start](#quick-start)
+- [Local model](#local-model)
 - [Options](#options)
 - [The report](#the-report)
 - [Forensic lab](#forensic-lab)
@@ -32,6 +36,8 @@ no route to the internet. No other AI service sees the data.
 - [Repository layout](#repository-layout)
 - [Development](#development)
 - [What is tested](#what-is-tested)
+- [Troubleshooting](#troubleshooting)
+- [Upgrade from 0.1](#upgrade-from-01)
 - [Limits](#limits)
 - [Open decisions](#open-decisions)
 
@@ -45,20 +51,20 @@ no route to the internet. No other AI service sees the data.
 | Forensic lab (opt-in) | `REPORT/forensic/` | **Yes** | The admin who must check a finding. Stays on the machine. |
 
 On one real Claude Team export (49 users, 3,437 conversations with content,
-139,368 records) the rules-only scan took 77 seconds in Docker.
+139,368 records) the rules-only scan took 77 seconds in Docker. With the local
+model, the estimate for the same export is 28 to 30 minutes on one core (not
+measured yet on real data).
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  subgraph host[Host: talks to claude.ai only]
-    M[Export manifest JSON] --> F[fetch-export<br/>browser download of the ZIP parts]
-  end
+  M[Export manifest JSON] --> F[fetch-export<br/>browser download of the ZIP parts]
   F --> I[(input folder<br/>ZIP parts, bundles, API dump)]
-  subgraph sealed[Docker network with no route to the internet]
+  subgraph scan[The scan, on this computer]
     I --> R[Readers<br/>one normalized record for each message, file, tool call]
     R --> RU[Rules<br/>100% of the records]
-    R --> LM[Local model through Ollama<br/>a capped sample of conversations]
+    R --> LM[Local model, when installed<br/>every user message]
     RU --> A[Analysis<br/>findings, connectors, hosts, risk score]
     LM --> A
     A --> REP[report.html, report.md, findings.json]
@@ -66,23 +72,28 @@ flowchart LR
   end
 ```
 
-1. **Get the data.** One of three inputs (see below). Only this step can use the network.
+1. **Get the data.** One of three inputs (see below). This step talks to
+   claude.ai or to the Compliance API. The scan steps do not need the internet:
+   a guard blocks network and process calls during the scan (exit 4).
 2. **Read.** Each reader turns its input into the same `Record`. A reader counts
    what it skipped and what it did not recognize. An unknown shape stops the scan.
 3. **Detect.** The rules run on each record that the organization sent: user
    messages, files, project documents, tool calls and tool results. The local
-   model labels a capped sample of conversations.
+   model, when it is installed, reads every user message.
 4. **Report.** Counts, masks and the plan go to the dashboard. Clear text goes
    only to the forensic lab, and only when you ask for it.
 
 ## Requirements
 
-- Docker with Docker Compose, with 8 GB of memory for Docker (the default model uses about 5.6 GB).
-- `python3` 3.11 or later on the host, only for the one-command export flow and for runs without Docker.
-- No Python packages. The code uses the standard library only.
+- Python 3.11 or later. On a Mac, `/usr/bin/python3` is 3.9: install a newer
+  Python and set `AGEN_SCAN_PYTHON` to it (see [Upgrade from 0.1](#upgrade-from-01)).
+- No Docker. Docker is optional (see [Docker](#docker-optional)).
+- The rules need no Python package. They use the standard library only.
+- The local model (optional) needs numpy and the `agenscan-model` package: about
+  300 MB on disk with numpy. It uses one CPU core, so the computer stays usable.
+- Memory: the readers load the whole export, so a large export needs RAM in
+  proportion to its size.
 - Optional: `pipx`, to install the `agen-scan` command from a clone.
-- On a Mac, Ollama in Docker runs on the CPU only, so the model step is slow.
-  Use `--llm off` for a fast run: the rules find all secrets, IDs and cards.
 
 ## Three ways to get the data
 
@@ -96,42 +107,27 @@ You can give more than one input to one scan.
 
 ## Quick start
 
-```sh
-# 1. Once: download the local model. This is the only step that needs the internet.
-docker compose run --rm pull
-
-# 2. Make the folders and put the input in ./input (see below).
-mkdir -p input agen-scan-report
-
-# 3. Scan. The report goes to ./agen-scan-report/report.html
-docker compose run --rm scan --claude-export /input/export.zip
-```
-
-### Install without Docker
-
-Install the `agen-scan` command from a clone:
+Install the `agen-scan` command from a clone and scan with the rules:
 
 ```sh
 pipx install .
-agen-scan scan --claude-export /path/to/export --llm off --out /path/to/report
+agen-scan scan --claude-export /path/to/export.zip --out /path/to/report
 ```
 
-Use `--llm off` until the local model replaces Ollama. The default still calls
-Ollama. This install is **not isolated**: the scan can use the network. Only
-the Docker path has no network, until the local model is released.
+Without the local model, the scan prints a notice and runs the rules only. The
+six categories that only the local model checks show "Not scanned" in the
+report. To add the local model, see [Local model](#local-model).
 
 To update a host install, run `git pull && pipx install --force .`. Without
 `--force`, `pipx` does nothing.
 
-Keep real data out of a synced or shared folder. Set `AGEN_SCAN_INPUT` and
-`AGEN_SCAN_REPORT` to use other folders than `./input` and `./agen-scan-report`:
+Keep real data out of a synced or shared folder. `./agen-scan` and the Docker
+path use `./input` and `./agen-scan-report`; set `AGEN_SCAN_INPUT` and
+`AGEN_SCAN_REPORT` to use other folders:
 
 ```sh
 export AGEN_SCAN_INPUT=$HOME/agen-scan/input AGEN_SCAN_REPORT=$HOME/agen-scan/report
 ```
-
-On Linux, set `AGEN_SCAN_UID` and `AGEN_SCAN_GID` to your user, so that the
-container can write the report: `AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)`.
 
 ### Input 1: organization data export
 
@@ -149,13 +145,15 @@ part of the export. One command does the remaining steps:
    browser and moves each file from `~/Downloads` as it arrives. A link
    stops after one use: one dead link does not stop the other parts. A part that is
    already there is skipped: you can run the command again.
-3. It runs the sealed scan on the parts. The parts are read in place.
+3. It scans the parts on this computer and writes the report to
+   `./agen-scan-report`. The parts are read in place.
 
-Steps 1 and 2 run on the host and need `python3`. To do step 2 by hand, save
-the ZIP parts into `./input/export` and run:
+The command uses `AGEN_SCAN_PYTHON` (default `python3`) for all three steps. It
+stops before step 1 when that Python is older than 3.11. To do step 2 by hand,
+save the ZIP parts into `./input/export` and run:
 
 ```sh
-docker compose run --rm scan --claude-export /input/export
+agen-scan scan --claude-export ./input/export --out ./agen-scan-report
 ```
 
 An older export is one ZIP file: `--claude-export /input/export.zip`.
@@ -165,7 +163,7 @@ the export. The output holds file names, key names, types and counts. It holds
 no value, so it is safe to share in a bug report.
 
 ```sh
-docker compose run --rm inspect /input/export.zip
+agen-scan inspect ./input/export.zip
 ```
 
 ### Input 2: Compliance API (Claude Enterprise)
@@ -176,13 +174,13 @@ for user emails). Do not give the key a delete scope.
 
 ```sh
 export ANTHROPIC_COMPLIANCE_ACCESS_KEY=...       # read from the environment only
-docker compose run --rm fetch --since-days 90    # writes ./input/claude-api
-docker compose run --rm scan --claude-api-dump /input/claude-api
+agen-scan fetch-claude --out ./input/claude-api --since-days 90
+agen-scan scan --claude-api-dump ./input/claude-api --out ./agen-scan-report
 ```
 
 The fetch step talks to `api.anthropic.com` only and runs no model. The scan
-step has no network. `./input/claude-api` holds prompt text: delete it after
-the scan.
+step does not need the internet. `./input/claude-api` holds prompt text: delete
+it after the scan.
 
 ### Input 3: device collector
 
@@ -209,20 +207,102 @@ sh collect.sh --out /path/owned/by/admin --days 30
 Put the bundles in `./input/bundles`, then:
 
 ```sh
-docker compose run --rm scan --device-bundles /input/bundles
+agen-scan scan --device-bundles ./input/bundles --out ./agen-scan-report
 ```
 
 A bundle holds prompt text. Keep it in a place only the admin can read.
+
+### Docker (optional)
+
+The image holds Python and this code. Until 1.0.0 it runs the rules only. The
+`scan` service runs with `network_mode: none`.
+
+```sh
+mkdir -p input agen-scan-report        # put the input in ./input
+docker compose build scan              # after each git pull
+AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g) \
+  docker compose run --rm scan --claude-export /input/export.zip
+docker compose run --rm inspect /input/export.zip
+```
+
+On Linux, set `AGEN_SCAN_UID` and `AGEN_SCAN_GID` to your user, so that the
+container can write the report. `./agen-scan` sets them for you.
+
+## Local model
+
+The local model is a small text classifier (`agenscan-model`, base model
+potion-base-8M, about 30 MB). It gives each user message a score for each of
+the 10 categories. A category fires when the score of a conversation reaches the
+threshold of that category. The model runs on this computer with numpy and the
+standard library, on one CPU core. It never downloads a file.
+
+Each core release accepts one exact model: the scan checks the SHA-256 of the
+model files against a hash in the code. A changed or older model folder stops
+the scan (exit 2).
+
+**Until 1.0.0 the install is a developer install.** Keep the venv outside the
+clone:
+
+```sh
+# 1. Copy the current model files into the model package of the clone.
+#    (~/agen-demo/model-rc1, or ~/agen-demo/model-rc2 when it exists.)
+cp ~/agen-demo/model-rc1/* packaging/agenscan-model/agenscan_model/
+
+# 2. Make a venv outside the clone with numpy and the model package.
+python3 -m venv ~/.venvs/agenscan        # Python 3.11 or later
+~/.venvs/agenscan/bin/pip install numpy -e packaging/agenscan-model
+
+# 3. Scan with that Python.
+AGEN_SCAN_PYTHON=~/.venvs/agenscan/bin/python ./agen-scan /path/to/manifest.json
+```
+
+`git` ignores the model files in `packaging/agenscan-model/agenscan_model/`.
+Check the install with `~/.venvs/agenscan/bin/python -m agenscan --version`: it
+prints the core version and the `agenscan-model` version with its manifest hash.
+
+With the model installed, the scan reads every user message. It prints one line
+when the model is loaded, and a progress line with the time left every 2,000
+user messages. `--model off` turns it off. `--model-dir DIR` loads the model
+from a folder (for example on a computer with no internet); the same hash check
+applies.
 
 ## Options
 
 | Option | Meaning |
 |---|---|
-| `--llm off` | Run the rules only. No Ollama needed. |
-| `--model NAME` | Ollama model. Default `qwen2.5:7b` (Apache 2.0, 4.7 GB). Also `AGEN_SCAN_MODEL`. |
-| `--llm-max N` | Most conversations the model reads. Default 300, largest first. |
+| `--model on\|off` | The local model. Default: on when it is installed, else the rules only with a notice. `on` stops with exit 2 when the model is not installed. `off` runs nothing of the model, also when the installed model is broken. |
+| `--model-dir DIR` | Load the local model from this folder. It turns the model on. Not with `--model off`. |
 | `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. |
 | `--forensic` | Also write the forensic lab. See below. Not with `--pseudonymize-users`. |
+| `--isolate` | Run the scan with no network at the OS level, in addition to the egress guard. Linux: the scan runs again under `unshare -rn`. macOS: under `sandbox-exec -p '(version 1)(allow default)(deny network*)'`. Ubuntu 23.10 and later block this by default; allow it with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or use airplane mode. Other systems, or a tool that fails (for example, user namespaces are off): exit 2 with `error: --isolate is not available on this system. Use airplane mode.` The exit code and output of the scan pass through. |
+| `AGEN_SCAN_PYTHON` | The Python that `./agen-scan` uses. Default `python3`. Python 3.11 or later. |
+| `AGEN_SCAN_DEBUG=1` | Print the full traceback of an unexpected error. It can hold prompt text: use it only on your own machine. |
+
+Removed in 1.0: `--llm`, `--llm-max`, `--ollama-url` and `--model NAME` stop with
+exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
+
+| Case | Exit | What happens |
+|---|---|---|
+| Default, model not installed | 0 | Notice: `local model not installed: 6 categories not scanned, 3 rules only. Install it with: …`. The report says "Not scanned". |
+| `--model on`, model not installed | 2 | `error: the local model is not installed. …` No report. |
+| Model installed, numpy missing or broken | 2 | `error: the local model cannot start: numpy: …` No report. |
+| Changed, older or incomplete model folder | 2 | `error: <the file>. Reinstall with … check --model-dir, or use --model off.` No report. |
+| `--model off --model-dir DIR` | 2 | `error: --model-dir needs the local model. Remove --model off.` |
+| No category passed the quality check | 0 | `local model: no category passed the quality check in this version; scoring skipped.` |
+| No user message could be scored | 2 | `error: the local model could not score any message (<error class>). Use --model off.` |
+| More than 1% of the user messages could not be scored | 0 | A warning with the count and the first error class. |
+| Out of memory | 2 | `error: out of memory while <reading the export \| scoring> (<size> MB). …` When a file could not be read, the size is `at least <size> MB (some files could not be read)`. |
+| The report cannot be written | 2 | `error: cannot write <path>: <reason>` |
+| `fetch-claude` cannot write the dump | 2 | `error: cannot write <path>: <reason>` |
+| Unexpected error | 1 | `error: <class> in <module>. This is a bug: …` and the code lines, without the error text. |
+| The egress guard cannot start (another audit hook in this Python refused it) | 2 | `error: the egress guard cannot start: …` The scan does not read the input. No report. |
+| A network or process call during the scan | 4 | `error: <call> from <module> was blocked during the scan. This is a bug: report it with this line.` After the local model started to load, also `Use --model off to scan with the rules only.` No report. |
+| `--isolate` not available on this system | 2 | `error: --isolate is not available on this system. Use airplane mode.` The scan does not run. |
+| Ctrl-C | 130 | No report. |
+
+Every exit-2 message about the local model names `--model off`. Exit 4 wins
+over the other codes: when code caught a blocked call and the scan then stopped
+for another reason, the scan still stops with exit 4.
 
 ### The report
 
@@ -231,8 +311,8 @@ A bundle holds prompt text. Keep it in a place only the admin can read.
 - A risk score from 0 to 100 and the four drivers behind it. The score is a
   model of this tool, not a standard. The Coverage view shows how it is built.
 - "Do this first": the actions with the numbers of this organization.
-- Risk by category, findings by month, key findings, the users with the most
-  risk and the most used connectors.
+- Risk by category (all 10 categories, each with its state), findings by month,
+  key findings, the users with the most risk and the most used connectors.
 
 The report has the Agen.co brand. Each action shows a fix for now and the
 Agen.co module that prevents it (Browser Shield, Endpoint Shield, MCP Gateway,
@@ -258,8 +338,11 @@ check a finding:
 **These pages hold prompt text and clear secrets.** `report.html` does not.
 Share the report; keep the `forensic` folder on the machine. The pages have no
 script and all text is escaped. Folder mode is `0700`, file mode `0600`.
+A scan without `--forensic` does not delete an old `forensic` folder in
+`REPORT`. It prints `warning: REPORT/forensic is from an earlier run and holds
+prompt text. Delete it before you share this folder.`
 
-Without Docker: `python3 -m agenscan scan ...` (Python 3.11 or later, no packages).
+From a clone without an install: `python3 -m agenscan scan ...` (Python 3.11 or later).
 
 ## What it detects
 
@@ -267,27 +350,99 @@ Without Docker: `python3 -m agenscan scan ...` (Python 3.11 or later, no package
   connection strings, secrets in assignments, payment cards (issuer prefix and
   Luhn check), IBAN (checksum), US Social Security numbers, Israeli ID numbers
   (checksum and context word), bulk email lists, source code blocks.
-- **Local model, on a capped sample.** Labels from a fixed list: credentials,
-  source code, customer data, personal data, financial data, legal and
-  contracts, HR data, health data, strategy and M&A, security internals. The
-  report states the coverage, for example "300 of 4,120 conversations".
+- **Local model, on user messages only.** Every user message, at any length.
+  Categories: source code, customer data, personal data, financial data, legal
+  and contracts, HR data, health data, strategy and M&A, security internals.
+  Credentials stay with the rules. A message is cut at 32,768 characters and 8
+  chunks of 512 tokens; the report counts the cut messages. The model does not
+  read files, project documents or tool results. Each model finding is
+  **medium**, with its score. Treat it as a lead to review.
 - **Inventory.** MCP servers and connectors, with call counts, users and dates. The
   internet hosts in the tool calls (host only in the report).
 
 Only data that the organization sent is scanned: user messages, files, project
 documents, tool calls and tool results. Assistant text is not scanned.
 
+Each category in the report has a state (`summary.by_category` in `findings.json`):
+
+| State | Meaning |
+|---|---|
+| Found | A rule or the local model found it. The row says which: rules, local model or both. |
+| None found | Every check of the category ran and found nothing. |
+| Partial | The rules found nothing; the local model did not check (not scanned, not covered or not checked). |
+| Not scanned | The local model did not run: off, not installed, or a release without the model. |
+| Not covered | The local model did not pass the quality check for this category in this version. |
+| Not checked | The category was turned off after the release. |
+
 ## Safety design
 
-- The scanned text is untrusted model input. The model can return only labels
-  from the fixed list. Every other answer is rejected and counted.
-- No model text reaches the report. The remediation plan is fixed text keyed on
-  the finding types.
+- The local model returns 10 numbers for each text. No model text reaches the
+  report. The remediation plan is fixed text keyed on the finding types.
+- The model files are checked before use: one pinned hash of `MANIFEST.json` in
+  the code, and the hash of each file in the manifest. The model never
+  downloads a file.
+- **Egress guard.** During `scan` (with and without the local model), a Python
+  audit hook blocks these calls: socket connect, send to an address
+  (`sendto`, `sendmsg`), bind, DNS and address lookups (`getaddrinfo`,
+  `gethostbyname`, `gethostbyaddr`, `getnameinfo`), and new processes
+  (`subprocess`, `os.system`, `os.exec*`, `os.posix_spawn*`, `os.spawn*`,
+  `os.fork`, `os.forkpty`, `os.startfile`, and `multiprocessing`: Windows
+  `CreateProcess` and the POSIX `_posixsubprocess.fork_exec`). The guard starts
+  before the local model imports numpy. A blocked call stops the scan with
+  exit 4 and no report, also when code catches the error: the scan checks a
+  flag before it writes the report. If another audit hook in this Python
+  refuses the guard, the scan does not start (exit 2). The fetch commands
+  (`fetch-export`, `fetch-claude`) use the network and run without the guard.
+- **OS isolation (`--isolate`).** An option, off by default. The scan starts
+  again with no network from the operating system: Linux `unshare -rn`, macOS
+  `sandbox-exec` with `(deny network*)`. The new process has its own egress
+  guard. This also covers native code that the guard does not see. It never
+  runs without isolation: if the tool is missing or fails, the scan stops
+  with exit 2. The new process runs the same Python with `-P` and the same
+  command line. It imports agenscan from the same folder as the parent: when
+  that folder is not a site-packages folder (a clone), it comes first on
+  `PYTHONPATH`; an installed agenscan is found on the normal path. `-P` keeps
+  the current folder off the import path. On Ctrl-C the parent waits for the
+  new process to remove its temp files. The parent sets `AGEN_SCAN_ISOLATED`
+  to its own pid, and the new process accepts it only when it equals its
+  parent pid. The marker is not trusted alone: it only stops a second start.
+  Before the scan, the new process proves that it is isolated, else it
+  exits 2. Linux: `/proc/self/net/dev` lists only `lo`. macOS: a connection
+  to a loopback listener in the same process fails with "Operation not
+  permitted". Other systems: no proof, so exit 2. A marker set by hand
+  therefore cannot start a scan with the network on.
+- **What the guard is not.** It stops accidental network and process calls from
+  Python code: agenscan, its readers and the Python code of numpy. It is not a
+  barrier against malicious code in the same process. `ctypes` calls, native
+  code (C code in numpy) and code that runs when Python starts (`.pth` files,
+  `sitecustomize`) are outside it. It does not block traffic on a socket that
+  was open before the scan, or `open()` on a network path (a Windows UNC path,
+  an SMB or NFS mount): the operating system sends that file traffic.
+- The `model` extra adds numpy and `agenscan-model` only. numpy is a range
+  (`numpy>=1.26,<3`) with no hash pin: a numpy release inside the range that we
+  did not test is not checked.
+- Network monitor check (zero connections during a scan, on macOS, Linux and
+  Windows): **not done yet.** It is required before the 1.0.0 release.
 - A matched value is never written. The report shows a mask (first two and last
   two characters) and a keyed hash. The key lives in memory for one run.
 - All report text is HTML-escaped. Report files are written with mode `0600`.
 - Every reader counts what it skipped and what it did not recognize. An input
   with an unknown shape stops the scan. It does not give a clean report.
+
+### Check that the scan stays on this computer
+
+1. Install agen-scan (and the local model, if you use it). Get the export.
+2. Disconnect this computer from all networks (airplane mode, or remove the
+   cable). Or add `--isolate` in step 3: the scan then runs with no network from
+   the operating system (Linux and macOS).
+3. Run the scan: `agen-scan scan --claude-export /path/to/export --out report`.
+4. Make sure that the scan ends with exit 0 and that `report/report.html`
+   opens. The local model line in the output shows that the model ran.
+5. Connect the computer again.
+
+For a second check, run a network monitor during a scan. On Linux:
+`strace -f -e trace=network agen-scan scan …` shows every network system call
+of the scan process.
 
 ## The risk score
 
@@ -302,7 +457,8 @@ tool, not a standard**, and the weights are not final.
 | Connector surface | 20 | Connectors that give an assistant access to other systems |
 
 A count driver grows with the logarithm of the count. Levels: 0 to 24 low, 25 to
-49 medium, 50 to 74 high, 75 to 100 critical. The code is `risk_score` in
+49 medium, 50 to 74 high, 75 to 100 critical. Local model findings are medium,
+so they do not add to the score. The code is `risk_score` in
 `agenscan/analyze.py`.
 
 ## Repository layout
@@ -311,15 +467,16 @@ A count driver grows with the logarithm of the count. Levels: 0 to 24 low, 25 to
 |---|---|
 | `pyproject.toml`, `LICENSE` | Package metadata (command `agen-scan`), Apache-2.0 licence |
 | `.github/workflows/test.yml` | CI: unit tests and the wheel check |
-| `agen-scan` | Shell wrapper: manifest to report in one command |
-| `docker-compose.yml`, `Dockerfile` | The sealed scan, the model download, the API fetch, `inspect` |
+| `agen-scan` | Shell wrapper: manifest to report in one command, on this computer |
+| `docker-compose.yml`, `Dockerfile` | Optional image: the scan (`network_mode: none`), the API fetch, `inspect` |
 | `agenscan/__main__.py` | Command line: `scan`, `inspect`, `fetch-export`, `fetch-claude` |
 | `agenscan/records.py` | The normalized `Record` and the read statistics |
 | `agenscan/readers/` | `claude_export`, `claude_api_dump`, `device_bundle`, shared block parser |
 | `agenscan/export_fetch.py` | Reads the export manifest and gets the ZIP parts through the browser |
 | `agenscan/claude_api.py` | Compliance API fetch (Claude Enterprise) |
 | `agenscan/rules.py` | The open detection rules and the placeholder filter |
-| `agenscan/llm.py` | The Ollama client. The model can return only labels from a fixed list. |
+| `agenscan/classifier.py`, `agenscan/wordpiece.py` | The local model: integrity check, tokenizer, scoring |
+| `agenscan/egress.py` | The egress guard: blocks network and process calls during a scan |
 | `agenscan/analyze.py` | Findings, connectors, hosts, summaries, risk score |
 | `agenscan/remediation.py` | The fixed remediation playbook |
 | `agenscan/branding.py`, `agenscan/brand/` | Agen.co logo, fonts and the mapping from a finding to an Agen.co module |
@@ -327,14 +484,16 @@ A count driver grows with the logarithm of the count. Levels: 0 to 24 low, 25 to
 | `agenscan/forensic.py` | The forensic lab pages |
 | `agenscan/shape.py` | `inspect`: the shape of an export with no values |
 | `collector/` | Device collector for macOS, Linux (`collect.sh`) and Windows (`collect.ps1`), MCP inventory |
+| `packaging/agenscan-model/` | The `agenscan-model` package (the model files are built, not committed) |
+| `training/` | Labelling, training and evaluation tools for the local model (not in the wheel) |
 | `tests/` | Unit tests on synthetic data only |
 
 ## Development
 
 ```sh
 python3 -m unittest discover -s tests -t .        # all tests, no network, no Docker
-python3 -m agenscan scan --claude-export /path/to/export --llm off --out /path/to/report
-docker compose build scan                          # after a code change
+python3 -m agenscan scan --claude-export /path/to/export --model off --out /path/to/report
+docker compose build scan                          # after a code change, for the Docker path
 ```
 
 Rules for a change:
@@ -355,27 +514,69 @@ Rules for a change:
 | Part | State |
 |---|---|
 | Rules, analysis, report, command line | Unit tests on synthetic data |
+| Local model runtime | Unit tests with a small fixture model (with and without numpy). The 1.0.0rc1 candidate was run on synthetic data. |
+| Egress guard | Unit tests: each blocked call, exit 4 with no report (also when code catches the error), fetch commands not blocked, no network module imported by a scan. Linux, macOS and Windows in CI. **The network monitor check per operating system is not done yet.** |
 | Device collector (`collect.sh`), MCP inventory and device reader | Unit tests, and one real macOS device with Claude Code and Codex (run as the user, not as root) |
-| Docker scan with Ollama, and the no-egress network | Run end to end with `qwen2.5:1.5b` and `qwen2.5:7b`, on synthetic data and on one real device bundle |
+| Docker scan (rules only, `network_mode: none`) | Run end to end on synthetic data |
 | Organization export download (`./agen-scan`, `fetch-export`) | Unit tests. A real manifest was read. A direct download does not work: the links need a browser login. **The browser path is not yet run end to end.** |
 | Organization export reader | Unit tests, and one real Claude Team export in parts (3,831 conversations, 0 unrecognized items). **Projects, memories, design chats and artifacts of the export are not read yet.** |
 | Forensic lab | Unit tests, and the same real export. Ten Slack token links were checked: each opens the record with the match. |
 | Compliance API fetch and reader | Mock server built from the public docs. **Not run against a live organization.** |
 | `collect.ps1` (Windows) | **Not tested.** |
-| Label quality of the local model | **Not measured.** The small test model put many labels on ordinary coding sessions. Treat model labels as leads to review, not as facts. |
+| Label quality of the local model | **Checked on synthetic data only.** The check on hand-labelled real conversations is not done. Treat model labels as leads to review, not as facts. |
 
 Run the tests: `python3 -m unittest discover -s tests -t .`
 
+## Troubleshooting
+
+Each entry names the field to check in the `model` block of `findings.json`.
+To report a problem, share the `model` block and the output of
+`agen-scan --version`. Never share prompt text.
+
+| Symptom | Check | Action |
+|---|---|---|
+| Slow | `seconds.model`, `threads`, `threads_trusted`, `chunks_per_conversation` | Start a fresh shell (thread variables), or use `--model off` |
+| Flags everything | `labels.<name>.threshold` beside the finding `score`; `gate_set` | Report it; use `--model off` |
+| Exit 2, hash or pin | The error line (it names the folder), `agen-scan --version` | Reinstall with the command in the message |
+| Exit 1 | The error line and the code lines, `agen-scan --version` | Report it; use `--model off`. Use `AGEN_SCAN_DEBUG=1` only on your own machine |
+| Exit 4 | The error line (it names the blocked call and the module) | Report it with the line; use `--model off` |
+| Verify no egress | — | Do the steps in [Check that the scan stays on this computer](#check-that-the-scan-stays-on-this-computer); run a network monitor during a scan |
+| "could not score any message" or "N user messages" warning | The first error class on stderr; `error_types` | Report it with the `model` block |
+
+## Upgrade from 0.1
+
+Version 0.1 ran the scan in Docker with Ollama and a qwen2.5 model on a sealed
+network. 1.0 removes Ollama.
+
+| You use | Before | After | What to do |
+|---|---|---|---|
+| Clone + `./agen-scan` | Docker, Ollama, qwen2.5 | The scan runs on this computer with `python3` (or `AGEN_SCAN_PYTHON`), no Docker. Rules only unless numpy and `agenscan-model` are installed for that Python; the scan says so. | **Before** `git pull`: `docker compose down -v --remove-orphans`. If you already pulled: `docker compose down --remove-orphans; docker volume rm agen-scan_models; docker network rm agen-scan_sealed; docker rmi ollama/ollama`. |
+| Clone + `docker compose` | The sealed network | An optional slim image, `network_mode: none` | The same cleanup, then `docker compose build scan` (the old `agen-scan:local` image runs 0.1 code). |
+| Clone + `./agen-scan` with an old Python (macOS `/usr/bin/python3` is 3.9) | Python ran only the fetch step | Exit 2 before step 1: `agen-scan needs Python 3.11 or later` | Set `AGEN_SCAN_PYTHON` to Python 3.11 or later. |
+| Host install from the clone (`pipx install .`) | — | `agen-scan --version` says `1.0.0.dev0` until the release | Update with `git pull && pipx install --force .`. |
+| Scripts with `--llm`, `--model NAME`, `--llm-max`, `--ollama-url` | — | Exit 2 with a message | Use `--model on` or `--model off`. |
+| Readers of `findings.json` | No `schema_version` | `schema_version: 2` | See the key changes below. |
+
+`findings.json` schema 2: the `model` block is new (`eligible`, `classified`,
+`invalid`, `flagged`, `context_overflow` and `model.model` are removed; `errors`
+counts user messages); `summary.by_category` holds all 10 categories with
+`state`, `detectors` and `reason`, and `worst: null` for a row with no finding;
+each finding has `score` (`null` for a rule finding); `findings` holds all
+findings, and `html_findings_omitted` (was `findings_omitted`) counts only the
+findings that the HTML leaves out. 0.1 and 1.0 risk scores are not comparable.
+
+Rollback to 0.1: `git checkout v0.1.0 && docker compose build scan && docker compose run --rm pull`.
+
 ## Limits
 
-- The export reader loads `conversations.json` into memory.
+- The readers load the whole export into memory.
 - File bodies are scanned only where the source gives extracted text. Images
   and other binary content are not scanned.
 - The rules know English keywords and a few Hebrew ones.
-- The model reads the first 6,000 characters of user text per conversation.
-- The model step is slow on a CPU. In Docker on a laptop with 8 GB for Docker,
-  the default model took about 60 seconds to load and then 5 to 20 seconds for
-  each conversation.
+- The local model reads user messages only. It reads the first 32,768
+  characters and the first 8 chunks of 512 tokens of a message.
+- The local model uses one CPU core. The estimate for 139,000 records is 28 to
+  30 minutes; the progress line shows the time left after 2,000 user messages.
 - A user name, a host name and a project name never go into a finding. With
   `--pseudonymize-users` no user name is in the report at all.
 - Not built yet: ChatGPT Enterprise (Compliance Logs Platform), a ChatGPT
@@ -389,6 +590,4 @@ Run the tests: `python3 -m unittest discover -s tests -t .`
   the repository (`.gitignore`). Copy the four `.woff2` files into
   `agenscan/brand` to get the brand fonts in the report.
 - **Risk score weights** and the **Agen.co module texts** in `agenscan/branding.py` need a product review.
-- **Lighter model.** The 7B model is heavy on a laptop. Options: Ollama on the
-  host (uses the GPU), a smaller model, or a small trained classifier.
 - **Not read yet:** the projects, memories, design chats and artifacts parts of the export.

@@ -3,22 +3,32 @@
 #
 #   ./agen-scan MANIFEST.json [scan options]
 #
-# Step 1 and 2 run on this machine and talk to claude.ai only: they get the ZIP
-# parts of the export. Step 3 runs in Docker on a network with no route to the
-# internet: it reads the parts and writes the report.
+# Step 1 and 2 talk to claude.ai only: they get the ZIP parts of the export.
+# Step 3 reads the parts and writes the report on this computer, with Python
+# and no Docker. It uses AGEN_SCAN_PYTHON (default: python3), Python 3.11 or
+# later. The local model runs when numpy and agenscan-model are installed for
+# that Python (README.md, "Local model"); else the scan uses the rules only.
+# `-P`: the folder you run this from is not on sys.path, so files there are not imported.
 set -eu
 [ $# -ge 1 ] || { echo "usage: ./agen-scan MANIFEST.json [scan options]" >&2; exit 2; }
 MANIFEST=$1; shift
 HERE=$(cd "$(dirname "$0")" && pwd)
+export AGEN_SCAN_WRAPPER=1
+PY="${AGEN_SCAN_PYTHON:-python3}"
+if ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+  FOUND=$("$PY" --version 2>&1) || FOUND="no $PY"
+  echo "error: agen-scan needs Python 3.11 or later (found $FOUND). Set AGEN_SCAN_PYTHON to a newer python3." >&2
+  exit 2
+fi
 export AGEN_SCAN_INPUT="${AGEN_SCAN_INPUT:-$HERE/input}"
 export AGEN_SCAN_REPORT="${AGEN_SCAN_REPORT:-$HERE/agen-scan-report}"
+# For docker compose users: the container writes the report as this user.
 export AGEN_SCAN_UID="${AGEN_SCAN_UID:-$(id -u)}" AGEN_SCAN_GID="${AGEN_SCAN_GID:-$(id -g)}"
 mkdir -p "$AGEN_SCAN_INPUT" "$AGEN_SCAN_REPORT"
 
 echo "agen-scan: input $AGEN_SCAN_INPUT, report $AGEN_SCAN_REPORT" >&2
-PYTHONPATH="$HERE" python3 -m agenscan fetch-export "$MANIFEST" --out "$AGEN_SCAN_INPUT/export"
+PYTHONPATH="$HERE" "$PY" -P -m agenscan fetch-export "$MANIFEST" --out "$AGEN_SCAN_INPUT/export"
 
-echo "[3/3] scan: sealed, no internet. The local model reads the conversations." >&2
-cd "$HERE"
-docker compose run --rm scan --claude-export /input/export "$@"
+echo "[3/3] scan on this computer" >&2
+PYTHONPATH="$HERE" "$PY" -P -m agenscan scan --claude-export "$AGEN_SCAN_INPUT/export" --out "$AGEN_SCAN_REPORT" "$@"
 echo "report: $AGEN_SCAN_REPORT/report.html" >&2

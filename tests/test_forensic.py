@@ -9,6 +9,7 @@ from agenscan.__main__ import main
 from agenscan.analyze import analyze, connector_of, file_id, short_tool, urls_in
 from agenscan.records import ASSISTANT, TOOL_CALL, TOOL_RESULT, USER, Record
 from tests import fixtures as fx
+from tests import model_fixture as mfx
 
 KEY = "AKIA" + "QWERTYUIOPASDFGH"          # the shape of an AWS key ID; not a real key
 EVIL = "<script>alert(1)</script>"
@@ -123,12 +124,69 @@ class ForensicTest(unittest.TestCase):
         export = fx.claude_export(self.tmp.name)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(["scan", "--claude-export", export, "--llm", "off", "--forensic",
+            self.assertEqual(main(["scan", "--claude-export", export, "--model", "off", "--forensic",
                                    "--pseudonymize-users", "--out", out]), 2)
-            self.assertEqual(main(["scan", "--claude-export", export, "--llm", "off", "--forensic", "--out", out]), 0)
+            self.assertEqual(main(["scan", "--claude-export", export, "--model", "off", "--forensic", "--out", out]), 0)
         self.assertTrue(os.path.isfile(os.path.join(out, "forensic", "index.html")))
         with open(os.path.join(out, "report.html"), encoding="utf-8") as fh:
             self.assertIn("forensic/index.html", fh.read())
+
+
+
+class ModelBlockTest(unittest.TestCase):
+    """The forensic model block with the pure-Python fixture model (no numpy)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = os.path.join(tmp.name, "forensic")
+        self.recs = [Record("claude_export", "a@example.com", "c1", USER, ("hello " * 1024) + "salary")]
+
+    def page(self, clf):
+        result = analyze(iter(self.recs), mfx.stub_classifier())
+        pairs = dict(forensic.build(self.recs, result.findings, self.out, {}, clf))
+        (page,) = [v for k, v in pairs.items() if os.sep + "c" + os.sep in k]
+        return page.decode("utf-8")
+
+    def test_chunk_span_follows_the_tokens(self):
+        clf = mfx.stub_classifier()
+        text = self.recs[0].text
+        self.assertEqual(clf.chunk_span(text, 0), (0, text.index("hello", 6 * 511) + 5))
+        self.assertEqual(clf.chunk_span(text, 2), (text.index("salary"), len(text)))
+        self.assertIsNone(clf.chunk_span(text, 3))
+
+    def test_chunk_span_uses_the_tokens_of_chunks(self):
+        # \f is a control character: the normalizer removes it, so "hello\fhello" is one word for chunks().
+        clf = mfx.stub_classifier()
+        text = ("hello\fhello " * 512) + ("hello " * 1024) + "salary"
+        chunks, _ = clf.chunks(text)
+        top = next(i for i, ids in enumerate(chunks) if clf._tokenizer.vocab["salary"] in ids)
+        start, end = clf.chunk_span(text, top)
+        self.assertIn("salary", text[start:end])
+        for index in range(len(chunks)):    # the span of each chunk gives back the ids of that chunk
+            start, end = clf.chunk_span(text, index)
+            self.assertEqual(clf.chunks(text[start:end])[0], [chunks[index]], index)
+
+    def test_memory_error_is_not_caught(self):
+        class Boom(mfx.StubClassifier):
+            def chunks(self, text):
+                raise MemoryError
+        with self.assertRaises(MemoryError):
+            self.page(mfx.stub_classifier(cls=Boom))
+
+    def test_other_errors_still_give_the_page(self):
+        class Bad(mfx.StubClassifier):
+            def chunks(self, text):
+                raise ValueError("bad text")
+        page = self.page(mfx.stub_classifier(cls=Bad))
+        block = page[page.index("<h2>Local model labels</h2>"):page.index("<h2>Findings in this conversation")]
+        self.assertIn("Top-scoring chunk: chunk 3 of record", block)  # no total, and the start of the message
+
+    def test_the_block_shows_the_top_scoring_chunk(self):
+        page = self.page(mfx.stub_classifier())
+        block = page[page.index("<h2>Local model labels</h2>"):page.index("<h2>Findings in this conversation")]
+        self.assertIn("chunk 3 of 3", block)
+        self.assertIn("salary", block)
 
 
 if __name__ == "__main__":

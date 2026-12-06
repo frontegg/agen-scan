@@ -55,6 +55,10 @@ class ModelNotInstalled(ClassifierError):
     """No agenscan_model package and no --model-dir."""
 
 
+class NumpyError(ClassifierError):
+    """numpy is missing or cannot be imported (exit 2). The message starts with "numpy: "."""
+
+
 def _chunk_values() -> dict:
     return {"tokens": CHUNK_TOKENS, "max_chunks": MAX_CHUNKS, "max_chars": MAX_CHARS}
 
@@ -191,8 +195,11 @@ def _import_numpy():
         os.environ[name] = "1"
     try:
         import numpy
-    except ImportError as exc:
-        raise ClassifierError(f"numpy: cannot import numpy ({exc}); the local model needs numpy") from None
+    except MemoryError:
+        raise
+    except Exception as exc:  # ImportError, and a broken numpy (RuntimeError from its BLAS or Accelerate check)
+        raise NumpyError(f"numpy: cannot import numpy ({type(exc).__name__}: {exc}); "
+                         "the local model needs numpy") from None
     if trusted:
         _threads_set_before_numpy = True
     return numpy, trusted
@@ -260,12 +267,31 @@ class Classifier:
         split into chunks of CHUNK_TOKENS; only the first MAX_CHUNKS chunks are kept.
         """
         cut = len(text) > MAX_CHARS
-        unk = self._tokenizer.unk_id
-        ids = [i for i in self._tokenizer.encode(text[:MAX_CHARS]) if i != unk]
+        ids = [token for token, _, _ in self._tokens(text)]
         chunks = [ids[i:i + CHUNK_TOKENS] for i in range(0, len(ids), CHUNK_TOKENS)]
         if len(chunks) > MAX_CHUNKS:
             chunks, cut = chunks[:MAX_CHUNKS], True
         return chunks, cut
+
+    def _tokens(self, text: str) -> list[tuple[int, int, int]]:
+        """(id, start, end) of each token that chunks() keeps: the text cut at MAX_CHARS, [UNK] dropped."""
+        unk = self._tokenizer.unk_id
+        return [t for t in self._tokenizer.encode_spans(text[:MAX_CHARS]) if t[0] != unk]
+
+    def chunk_span(self, text: str, index: int) -> tuple[int, int] | None:
+        """The character span (start, end) of chunk `index` of `text`, as chunks() makes it; None if no such chunk.
+
+        The same tokens as chunks() (one code path): from the start of the word of its first token to the end
+        of the word of its last token; the last chunk of the text runs to the end of the text that was read
+        (MAX_CHARS), so [UNK] words after its last token are in it too."""
+        if index < 0 or index >= MAX_CHUNKS:
+            return None
+        tokens = self._tokens(text)
+        end = (index + 1) * CHUNK_TOKENS
+        part = tokens[index * CHUNK_TOKENS:end]
+        if not part:
+            return None
+        return part[0][1], part[-1][2] if end < len(tokens) else min(len(text), MAX_CHARS)
 
     def score(self, chunks: list[list[int]]) -> list[list[float]]:
         """10 scores per chunk in CATEGORIES order, rounded to 4 decimals, as Python floats.
