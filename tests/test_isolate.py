@@ -33,7 +33,7 @@ class IsolateTest(unittest.TestCase):
             probe, real = run.call_args_list
             self.assertEqual(probe.args[0][:len(prefix)], prefix)
             self.assertEqual(real.args[0], [*prefix, sys.executable, "-m", "agenscan", *ARGV])
-            self.assertEqual(real.kwargs["env"][cli.ISOLATED_ENV], "1")
+            self.assertEqual(real.kwargs["env"][cli.ISOLATED_ENV], str(os.getpid()))
             self.assertNotIn("stdout", real.kwargs)  # output is not captured
         self.assertEqual(cli.MAC_PROFILE, "(version 1)(allow default)(deny network*)")
 
@@ -55,8 +55,36 @@ class IsolateTest(unittest.TestCase):
 
     def test_child_does_not_run_again(self):
         run = mock.Mock()
-        with mock.patch.object(cli, "_scan", return_value=7) as scan:
-            code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: "1"})
+        with mock.patch.object(cli, "_scan", return_value=7) as scan, \
+                mock.patch("os.listdir", return_value=["lo"]):
+            code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: str(os.getppid())})
         run.assert_not_called()
         scan.assert_called_once()  # it runs the scan itself, under its own guard
         self.assertEqual(code, 7)
+
+    def test_stale_marker_is_ignored(self):
+        for value in ("1", "", "abc", str(os.getpid())):  # own pid is not the parent pid
+            run = mock.Mock(side_effect=[OK, mock.Mock(returncode=0)])
+            code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run, env={cli.ISOLATED_ENV: value})
+            self.assertEqual(code, 0)
+            self.assertEqual(run.call_count, 2)  # it isolated as normal
+
+    def test_child_with_network_interfaces_exits_2(self):
+        run = mock.Mock()
+        with mock.patch.object(cli, "_scan") as scan, mock.patch("os.listdir", return_value=["lo", "eth0"]):
+            code, err = run_main("linux", {}, run, env={cli.ISOLATED_ENV: str(os.getppid())})
+        self.assertEqual((code, err), (2, cli.UNAVAILABLE + "\n"))
+        scan.assert_not_called()
+        run.assert_not_called()
+
+    def test_child_killed_by_signal(self):
+        run = mock.Mock(side_effect=[OK, mock.Mock(returncode=-9)])
+        code, _ = run_main("linux", {"unshare": "/bin/unshare"}, run)
+        self.assertEqual(code, 137)
+
+    def test_ctrl_c_during_probe(self):
+        run = mock.Mock(side_effect=KeyboardInterrupt)
+        code, err = run_main("linux", {"unshare": "/bin/unshare"}, run)
+        self.assertEqual(code, 130)
+        self.assertEqual(err, "interrupted: the report is not complete. Run the scan again.\n")
+        self.assertEqual(run.call_count, 1)
