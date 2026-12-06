@@ -1,7 +1,9 @@
 """The agenscan-model package format and its build tool (stdlib only, synthetic inputs)."""
 import ast
+import contextlib
 import hashlib
 import importlib.metadata
+import io
 import json
 import shutil
 import struct
@@ -246,6 +248,31 @@ class BuildTests(Base):
                 self.build()
         self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["out", "src"])
+
+    def test_build_restores_a_package_left_by_a_killed_build(self):
+        first = self.build()
+        backup = self.tmp / ".out-old-abc123"
+        self.out.rename(backup)  # a build killed between its two renames leaves this
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.build(), first)
+        self.assertIn(f"restored {self.out} from {backup}", err.getvalue())
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["out", "src"])
+        # the restored package is checked like any earlier package: another version is refused
+        self.out.rename(backup)
+        thresholds, gate = label_maps()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "1.0.0rc1"):
+            build_model_package(self.src, self.out, "1.0.0rc2", "synthetic", thresholds=thresholds, gate=gate,
+                                seeds=SEEDS, min_agenscan="1.0.0", versions=VERSIONS)
+        self.assertEqual(self.load("MANIFEST.json")["version"], "1.0.0rc1")
+
+    def test_build_refuses_two_left_packages(self):
+        self.build()
+        self.out.rename(self.tmp / ".out-old-a")
+        shutil.copytree(self.tmp / ".out-old-a", self.tmp / ".out-old-b")
+        with self.assertRaisesRegex(ValueError, "more than one"):
+            self.build()
+        self.assertFalse(self.out.exists())
 
     def test_out_parent_is_created(self):
         self.out = self.tmp / "deep" / "er" / "out"

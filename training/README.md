@@ -23,6 +23,9 @@ Nothing here is part of the installed wheel.
    `train.py` checks the SHA-256 of `model.safetensors`, `tokenizer.json` and `config.json`.
 4. Train: `.venv/bin/python3 -m training.train --data DATA --out OUT --version 1.0.0rc1`.
    `OUT/raw/` keeps the model2vec folder. `OUT/package/` is the package (8 files). `OUT/results.json` has the scores.
+   A label is `covered` only when it passed the gate on the test split (P >= 0.80 and R >= 0.60).
+   Do not build into a folder that a scan reads at the same time: the scan fails closed (it checks every hash).
+   If a build is killed, the next build puts the old package back first and says so.
 5. Smoke test: `.venv/bin/python3 -m unittest -v training.tests.test_train_smoke`.
 
 To make new data, run `python3 -m training.generate train` and `python3 -m training.generate test`.

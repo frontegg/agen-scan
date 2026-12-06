@@ -572,14 +572,19 @@ class InstallTest(Base):
         with mock.patch.dict(sys.modules, {"numpy": None}):
             self.assertIsNone(classifier.platform_info()["blas"])
 
-    def test_lower_priority_never_raises(self):
+    def test_lower_priority_never_raises_and_says_if_it_worked(self):
+        errors = []
         with mock.patch.object(sys, "platform", "linux"), \
                 mock.patch("os.nice", create=True, side_effect=PermissionError) as nice:
-            self.assertIsNone(classifier.lower_priority())
+            self.assertIs(classifier.lower_priority(on_error=errors.append), False)
         nice.assert_called_once_with(10)
+        self.assertEqual([type(e) for e in errors], [PermissionError])
         no_windll = types.ModuleType("ctypes")
         with mock.patch.object(sys, "platform", "win32"), mock.patch.dict(sys.modules, {"ctypes": no_windll}):
-            self.assertIsNone(classifier.lower_priority())
+            self.assertIs(classifier.lower_priority(), False)
+        with mock.patch.object(sys, "platform", "linux"), mock.patch("os.nice", create=True, return_value=10):
+            self.assertIs(classifier.lower_priority(on_error=errors.append), True)
+        self.assertEqual(len(errors), 1)
 
     def test_peak_rss_units(self):
         usage = types.SimpleNamespace(ru_maxrss=204800)

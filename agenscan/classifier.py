@@ -158,17 +158,23 @@ def platform_info() -> dict:
     return {"platform": f"{sys.platform}-{machine}", "blas": blas}
 
 
-def lower_priority() -> None:
-    """Run the scan at a lower CPU priority. Never raises."""
+def lower_priority(on_error=None) -> bool:
+    """Run the scan at a lower CPU priority. Never raises: returns True when it worked, else False.
+
+    On a failure, `on_error(exc)` (when given) gets the exception, so the caller can say so once."""
     try:
         if sys.platform == "win32":
             import ctypes
             kernel32 = ctypes.windll.kernel32
-            kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+            if not kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000):  # BELOW_NORMAL_PRIORITY_CLASS
+                raise OSError("SetPriorityClass failed")
         else:
             os.nice(10)
-    except Exception:
-        pass
+    except Exception as exc:
+        if on_error is not None:
+            on_error(exc)
+        return False
+    return True
 
 
 def _import_numpy():

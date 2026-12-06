@@ -176,10 +176,11 @@ def probs_in_label_order(pipe, texts: list[str]) -> np.ndarray:
 
 
 def label_maps(th: np.ndarray, s: dict) -> tuple[dict, dict]:
-    """rc1 label maps: tuned thresholds, test P and R; every label covered except credentials."""
+    """Label maps: tuned thresholds, test P and R. A label is covered only when score() says it passed the gate
+    (P >= GATE_P and R >= GATE_R); credentials is never covered (the rules find credentials)."""
     thresholds, gate = {}, {}
     for j, lab in enumerate(LABELS):
-        covered = lab != "credentials"
+        covered = lab != "credentials" and bool(s[lab]["gate"])
         thresholds[lab] = {"threshold": round(float(th[j]), 2) if covered else None,
                            "frozen_at": None, "tune_n": None}
         gate[lab] = {"precision": s[lab]["P"], "precision_low": None, "precision_high": None,

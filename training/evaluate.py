@@ -171,22 +171,24 @@ def _conversation_items(convs: dict, keys):
             yield key, index, text
 
 
-def _vote_scores(clf, texts: list[str]) -> list[float]:
-    """Per label: the second-highest chunk score, or the only chunk score; 0.0 with no chunk."""
-    chunks = []
+def _vote_scores(clf, texts: list[str]) -> tuple[list[float], int]:
+    """(per label: the second-highest chunk score, or the only chunk score, 0.0 with no chunk;
+    the number of texts that could not be tokenized)."""
+    chunks, failed = [], 0
     for text in texts:
         try:
             chunks.extend(clf.chunks(text)[0])
         except MemoryError:  # never caught (design §4.3)
             raise
-        except Exception:  # as Scorer: a text that cannot be tokenized gives no chunk
+        except Exception:  # as Scorer: a text that cannot be tokenized gives no chunk, and is counted
+            failed += 1
             continue
     rows = clf.score(chunks) if chunks else []
     out = []
     for j in range(len(CATEGORIES)):
         column = sorted((row[j] for row in rows), reverse=True)
         out.append(column[1] if len(column) > 1 else (column[0] if column else 0.0))
-    return out
+    return out, failed
 
 
 def _percentile(values: list[int], p: float):
@@ -275,7 +277,7 @@ def cmd_tune(args) -> None:
         print(f"stale label rows dropped: {stale}")
     keys = [key for key, _ in fresh]
     maxes = _max_scores(clf, _conversation_items(convs, keys))
-    votes = None
+    votes, vote_failed = None, 0
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for name in args.label:
         if name in NEVER_TUNED:
@@ -288,11 +290,19 @@ def cmd_tune(args) -> None:
             print(f"{name}: not ready: {sum(r['gold'] for r in rows)} tune positives")
             continue
         if votes is None:
-            votes = {key: _vote_scores(clf, convs[key]) for key in keys}
-        vote_rows = [{"score": votes[key][j], "gold": name in row["labels"]} for key, row in fresh]
-        vote_threshold = gt.tune(vote_rows)
-        print(f"{name}: F1 max {gt.f1(rows, threshold):.2f} (threshold {threshold:.2f}), "
-              f"2-chunk vote {gt.f1(vote_rows, vote_threshold):.2f} (threshold {vote_threshold:.2f})")
+            votes = {}
+            for key in keys:
+                votes[key], failed = _vote_scores(clf, convs[key])
+                vote_failed += failed
+            if vote_failed:
+                print(f"{vote_failed} message{'s' if vote_failed != 1 else ''} could not be tokenized")
+        if vote_failed:  # the vote would be compared on other data than the max: no comparison
+            print(f"{name}: F1 max {gt.f1(rows, threshold):.2f} (threshold {threshold:.2f}), vote F1: not computed")
+        else:
+            vote_rows = [{"score": votes[key][j], "gold": name in row["labels"]} for key, row in fresh]
+            vote_threshold = gt.tune(vote_rows)
+            print(f"{name}: F1 max {gt.f1(rows, threshold):.2f} (threshold {threshold:.2f}), "
+                  f"2-chunk vote {gt.f1(vote_rows, vote_threshold):.2f} (threshold {vote_threshold:.2f})")
         doc["thresholds"][name] = {"threshold": threshold, "frozen_at": now, "tune_n": len(rows)}
     if first:
         path.parent.mkdir(parents=True, exist_ok=True)

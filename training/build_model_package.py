@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -154,6 +155,20 @@ def _resolve_versions(src: Path, versions) -> dict:
     return old
 
 
+def _restore_left_package(out: Path) -> None:
+    """Put back the package that a killed build moved away, when `out` is missing."""
+    if out.exists() or out.is_symlink() or not out.parent.is_dir():
+        return
+    left = sorted(p for p in out.parent.glob(f".{out.name}-old-*") if p.is_dir())
+    if not left:
+        return
+    if len(left) > 1:
+        raise ValueError(f"{out} is missing and more than one earlier package is left: "
+                         f"{', '.join(str(p) for p in left)}. Rename the right one to {out} by hand")
+    left[0].rename(out)
+    print(f"restored {out} from {left[0]}: an earlier build stopped before it finished", file=sys.stderr)
+
+
 def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_agenscan: str,
                         seeds: dict, inputs_dir=None, thresholds=None, gate=None, chunk=None,
                         stale_rows: int = 0, versions: dict | None = None,
@@ -161,8 +176,13 @@ def build_model_package(src_dir, out_dir, version: str, gate_set: str, *, min_ag
     """Write the package folder `out_dir`; return the SHA-256 of its MANIFEST.json.
 
     An earlier package of another version in `out_dir` is replaced only with `replace_other_version=True`.
+    The swap is two renames (old package away, new one in). A build killed between them leaves no `out_dir`
+    and one `.<name>-old-*` folder: the next build puts it back first, and says so.
+    Do not build while a scan reads `out_dir`: the scan can see a missing or half-swapped folder. It then fails
+    closed (the loader checks every file hash), but it does not scan with the model.
     """
     src, out = Path(src_dir), Path(out_dir)
+    _restore_left_package(out)
     out_real = out.resolve()
     for label, folder in (("src_dir", src), ("inputs_dir", None if inputs_dir is None else Path(inputs_dir))):
         if folder is not None and (out_real == folder.resolve() or out_real in folder.resolve().parents):

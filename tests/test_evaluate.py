@@ -236,6 +236,22 @@ class TuneTest(_ModelCase):
                                   r"2-chunk vote \d\.\d\d \(threshold 0\.\d\d\)$")
         self.assertIn("strategy_mna: not ready: 0 tune positives", out.splitlines())
 
+    def test_tune_refuses_the_vote_when_a_message_cannot_be_tokenized(self):
+        w = ready_world(self.w)
+        real = evaluate._vote_scores
+
+        def one_fails(clf, texts):
+            scores, failed = real(clf, texts)
+            return scores, failed + 1
+        with mock.patch.object(evaluate, "_vote_scores", one_fails):
+            out = self.ok(w.write().tune("hr_data"))
+        lines = out.splitlines()
+        self.assertIn("20 messages could not be tokenized", lines)
+        line = [l for l in lines if l.startswith("hr_data: ")]
+        self.assertEqual(len(line), 1)
+        self.assertRegex(line[0], r"^hr_data: F1 max \d\.\d\d \(threshold 0\.\d\d\), vote F1: not computed$")
+        self.assertIsNotNone(w.threshold_doc()["thresholds"]["hr_data"]["frozen_at"])  # the max path still tunes
+
     def test_credentials_is_never_tuned(self):
         w = self.w
         w.add("tune", 12, "password", label_list=("credentials",))
@@ -657,7 +673,7 @@ class VoteTest(unittest.TestCase):
 
             def score(self, chunks):
                 return []
-        self.assertEqual(evaluate._vote_scores(Stub(ValueError("bad")), ["x"]), [0.0] * len(CATEGORIES))
+        self.assertEqual(evaluate._vote_scores(Stub(ValueError("bad")), ["x", "y"]), ([0.0] * len(CATEGORIES), 2))
         with self.assertRaises(MemoryError):
             evaluate._vote_scores(Stub(MemoryError()), ["x"])
 
