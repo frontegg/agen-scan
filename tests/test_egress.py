@@ -82,7 +82,7 @@ class EgressTest(unittest.TestCase):
         self.addCleanup(srv.close)
         srv.bind(("127.0.0.1", 0))
         if kind == socket.SOCK_STREAM:
-            srv.listen(1)
+            srv.listen(8)  # macOS and Windows refuse a second pending connect at backlog 1
         srv.setblocking(False)
         return srv
 
