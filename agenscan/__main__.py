@@ -274,7 +274,9 @@ def _model_usage_error(args, precheck: bool = False) -> str | None:
     """The error line for model options that cannot work, else None. No numpy import and no load.
 
     `precheck` (before a fetch) also finds a model that is not installed: `--model on` with no `agenscan_model`,
-    or a `--model-dir` that is not a folder. Without it, load() finds them, with the same exit code."""
+    or a `--model-dir` that is not a folder; numpy that cannot be found when the model will load; and a
+    `--model-dir` whose MANIFEST.json does not match the pin (no weights are read). The lines are the ones of
+    load() in `_choose_model`. Without it, load() finds them, with the same exit code."""
     if args.model == "off":
         return "error: --model-dir needs the local model. Remove --model off." if args.model_dir is not None else None
     if classifier.PINNED_MANIFEST is None:  # a release without the model never looks for one
@@ -285,7 +287,24 @@ def _model_usage_error(args, precheck: bool = False) -> str | None:
         return f"error: the local model folder {args.model_dir} is not a folder. Check --model-dir, or use --model off."
     if precheck and args.model == "on" and not classifier.installed(args.model_dir):
         return f"error: the local model is not installed. {_install_it(_install_hint())}. Or use --model off."
+    if precheck and classifier.installed(args.model_dir):  # load() runs: the same order of checks as load()
+        try:
+            problem = classifier.numpy_error()
+            if problem:
+                raise problem
+            if args.model_dir is not None:
+                classifier.verified_manifest(args.model_dir)
+        except classifier.ClassifierError as exc:
+            return _load_error(exc, _install_hint())
     return None
+
+
+def _load_error(exc: Exception, hint: str | None) -> str:
+    """The error line for a local model that cannot load."""
+    if isinstance(exc, classifier.NumpyError):
+        return f"error: the local model cannot start: {exc}. Install numpy ({hint}), or use --model off."
+    return (f"error: {exc}. {_reinstall_it(hint)} (expected agenscan-model {classifier.PINNED_MANIFEST[0]}), "
+            "check --model-dir, or use --model off.")
 
 
 def _choose_model(args, run: _Run):
@@ -313,11 +332,7 @@ def _choose_model(args, run: _Run):
              f"{_install_it(hint)}")
         return None, "not_installed"
     except classifier.ClassifierError as exc:
-        if isinstance(exc, classifier.NumpyError):
-            _err(f"error: the local model cannot start: {exc}. Install numpy ({hint}), or use --model off.")
-        else:
-            _err(f"error: {exc}. {_reinstall_it(hint)} (expected agenscan-model {classifier.PINNED_MANIFEST[0]}), "
-                 "check --model-dir, or use --model off.")
+        _err(_load_error(exc, hint))
         return 2
     run.loaded = True
     threads = os.environ.get(classifier.THREAD_VARS[0], "unset")

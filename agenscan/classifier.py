@@ -184,6 +184,22 @@ def lower_priority(on_error=None) -> bool:
     return True
 
 
+def _numpy_message(exc: BaseException) -> str:
+    return f"numpy: cannot import numpy ({type(exc).__name__}: {exc}); the local model needs numpy"
+
+
+def numpy_error() -> "NumpyError | None":
+    """The NumpyError that load() raises when numpy cannot be found, else None. Looks numpy up, no import."""
+    if sys.modules.get("numpy") is not None:
+        return None
+    try:
+        if importlib.util.find_spec("numpy") is not None:
+            return None
+    except ValueError:  # in sys.modules without a __spec__: it imports
+        return None
+    return NumpyError(_numpy_message(ModuleNotFoundError("No module named 'numpy'")))
+
+
 def _import_numpy():
     """Set the thread variables, then import numpy. Returns (numpy, threads_trusted)."""
     global _threads_set_before_numpy
@@ -198,8 +214,7 @@ def _import_numpy():
     except MemoryError:
         raise
     except Exception as exc:  # ImportError, and a broken numpy (RuntimeError from its BLAS or Accelerate check)
-        raise NumpyError(f"numpy: cannot import numpy ({type(exc).__name__}: {exc}); "
-                         "the local model needs numpy") from None
+        raise NumpyError(_numpy_message(exc)) from None
     if trusted:
         _threads_set_before_numpy = True
     return numpy, trusted

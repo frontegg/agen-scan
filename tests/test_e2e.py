@@ -433,6 +433,61 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(requests, 0)
         self.assertFalse(os.path.exists(self.path("pre-dump")))
 
+    def _error_line(self, err: str) -> str:
+        return next(line for line in err.splitlines() if line.startswith("error:"))
+
+    def test_model_dir_without_manifest_stops_before_the_fetch(self):
+        """An empty --model-dir stops before the first request, with the line the later load prints."""
+        world = synthetic.make_world(seed=23, size=2)
+        empty = self.path("empty-model")
+        os.makedirs(empty, exist_ok=True)
+        export = synthetic.write_claude_export(world, self.path("md-export.zip"))
+        with synthetic.MockClaudeApi(world) as api, \
+                mock.patch.dict(os.environ, {KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url}), \
+                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0rc1", "0" * 64)), \
+                mock.patch.object(classifier, "numpy_error", lambda: None), \
+                mock.patch.object(classifier, "_import_numpy", lambda: (None, True)):
+            code, err = _main("scan", "--fetch-claude", self.path("md-dump"), "--model-dir", empty,
+                              "--out", self.path("md-report"))
+            requests = api.requests
+            later, later_err = _main("scan", "--claude-export", export, "--model-dir", empty,
+                                     "--out", self.path("md-report"))
+        self.assertEqual(requests, 0)
+        self.assertEqual((code, later), (2, 2), err + later_err)
+        line = self._error_line(err)
+        self.assertIn("MANIFEST.json is missing from the local model folder", line)
+        self.assertEqual(line, self._error_line(later_err))
+        self.assertFalse(os.path.exists(self.path("md-dump")))
+
+    def test_missing_numpy_stops_before_the_fetch(self):
+        """No numpy (python -S: no site-packages) stops before the first request, with the line of the load."""
+        world = synthetic.make_world(seed=29, size=2)
+        model = self.path("np-model")
+        os.makedirs(model, exist_ok=True)
+        export = synthetic.write_claude_export(world, self.path("np-export.zip"))
+        with synthetic.MockClaudeApi(world) as api:
+            env = _env(**{KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url})
+            runs = []
+            for source in (["--fetch-claude", self.path("np-dump")], ["--claude-export", export]):
+                for model_args in (["--model-dir", model], ["--model", "on"]):
+                    runs.append(subprocess.run(
+                        [sys.executable, "-S", "-c",
+                         "import sys, types, agenscan.__main__ as m; "   # an installed agenscan_model
+                         f"sys.modules['agenscan_model'] = types.SimpleNamespace(MODEL_DIR={model!r}); "
+                         "sys.exit(m.main(sys.argv[1:]))",
+                         "scan", *source, *model_args, "--out", self.path("np-report")],
+                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120))
+            requests = api.requests
+        self.assertEqual(requests, 0)
+        for proc in runs:
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+        lines = [self._error_line(proc.stderr) for proc in runs]
+        self.assertIn("error: the local model cannot start: numpy: cannot import numpy (ModuleNotFoundError: "
+                      "No module named 'numpy'); the local model needs numpy. Install numpy (", lines[0])
+        self.assertEqual(lines[0], lines[2])    # --model-dir: before the fetch == at the load
+        self.assertEqual(lines[1], lines[3])    # --model on (agenscan_model installed): the same
+        self.assertFalse(os.path.exists(self.path("np-dump")))
+
     def test_missing_input_paths_stop_before_the_fetch(self):
         """Every other input path must exist before the first request: a typo does not cost a long fetch."""
         world = synthetic.make_world(seed=19, size=2)
