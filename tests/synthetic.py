@@ -339,11 +339,21 @@ def _chatgpt_conversation(conv: Conversation, first: bool) -> dict:
     root = f"{conv.id}-root"
     nodes = {root: {"id": root, "parent": None, "children": [], "message": None}}
     entries = [("system", "", {"content_type": "text", "parts": ["You are ChatGPT."]}, False)]
+    users = [j for j, m in enumerate(conv.messages) if m.role == "user"]
+    voice = users[-1] if first and len(users) > 1 else None  # the last prompt is said in voice mode
     for j, m in enumerate(conv.messages):
         if m.role == "user" and first and j == 0:  # one image part beside the text: the image is not read
             content = {"content_type": "multimodal_text", "parts": [
                 {"content_type": "image_asset_pointer", "asset_pointer": "file-service://file-synthetic",
                  "width": 10, "height": 10, "size_bytes": 100}, m.text]}
+        elif j == voice:  # voice mode: the transcription is the text; the audio and video have none
+            content = {"content_type": "multimodal_text", "parts": [
+                {"content_type": "audio_transcription", "text": m.text, "direction": "in", "decoding_id": None},
+                {"content_type": "audio_asset_pointer", "asset_pointer": "sediment://file_synthetic_voice",
+                 "size_bytes": 1000, "format": "wav", "metadata": {"start": 0.0, "end": 2.5}},
+                {"content_type": "real_time_user_audio_video_asset_pointer", "frames_asset_pointers": [],
+                 "video_container_asset_pointer": None, "audio_asset_pointer": {
+                     "content_type": "audio_asset_pointer", "asset_pointer": "sediment://file_synthetic_voice"}}]}
         elif m.role == "tool":
             content = {"content_type": "execution_output", "text": m.text}
         else:

@@ -201,14 +201,43 @@ class ChatGptExportTest(unittest.TestCase):
 
     def test_chatgpt_odd_parts_are_counted_not_raised(self):
         parts = ["text", {"content_type": ["a", "list"]}, {"content_type": {"an": "object"}}, {}, 7,
-                 {"content_type": "audio_transcription"}]
+                 {"content_type": "audio_transcription", "text": "spoken"},
+                 {"content_type": "audio_transcription", "text": {"not": "a string"}}]
         mapping = {"u": _node("u", None, "user", {"content_type": "multimodal_text", "parts": parts}),
                    "m": _node("m", "u", "assistant", {"content_type": "model_editable_context", "text": "x"})}
         records, stats = self.read(self.write([_conversation(mapping, "m")]))
-        self.assertEqual([r.text for r in records], ["text"])
+        self.assertEqual([r.text for r in records], ["text\nspoken"])
         self.assertEqual({k: v for k, v in stats.unrecognized.items()},
                          {"part:list": 1, "part:dict": 1, "part:NoneType": 1, "part:int": 1,
-                          "part:audio_transcription": 1, "content:model_editable_context": 1})
+                          "part:audio_transcription:text": 1, "content:model_editable_context": 1})
+
+    def test_chatgpt_voice_mode_is_read(self):
+        """Voice mode: the transcription is the message text; the audio and video pointers have no text."""
+        said = f"my AWS key is {fx.AWS_KEY}"
+        parts = [{"content_type": "audio_transcription", "text": said, "direction": "in", "decoding_id": None},
+                 {"content_type": "audio_asset_pointer", "asset_pointer": "sediment://file_synthetic",
+                  "size_bytes": 1000, "format": "wav", "metadata": {"start": 0.0, "end": 2.5}},
+                 {"content_type": "real_time_user_audio_video_asset_pointer", "frames_asset_pointers": [],
+                  "video_container_asset_pointer": None, "audio_asset_pointer": {
+                      "content_type": "audio_asset_pointer", "asset_pointer": "sediment://file_synthetic2"}}]
+        answer = [{"content_type": "audio_transcription", "text": "Please rotate it now.", "direction": "out"},
+                  {"content_type": "audio_asset_pointer", "asset_pointer": "sediment://file_synthetic3"}]
+        mapping = {"u": _node("u", None, "user", {"content_type": "multimodal_text", "parts": parts}),
+                   "a": _node("a", "u", "assistant", {"content_type": "multimodal_text", "parts": answer})}
+        export = self.write([_conversation(mapping, "a")], user={"email": "dana@example.com"})
+        records, stats = self.read(export)
+        self.assertEqual([(r.role, r.text) for r in records], [(USER, said), (ASSISTANT, "Please rotate it now.")])
+        self.assertEqual(dict(stats.unrecognized), {})
+        self.assertEqual((stats.skipped["part:audio_asset_pointer"],
+                          stats.skipped["part:real_time_user_audio_video_asset_pointer"]), (2, 1))
+        out = os.path.join(self.tmp.name, "voice-report")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["scan", "--chatgpt-export", export, "--model", "off", "--out", out])
+        self.assertEqual(code, 0, err.getvalue())
+        with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertIn("aws_access_key", {f["rule_id"] for f in doc["findings"]})
 
     def test_chatgpt_split_files_without_padding_are_read_by_number(self):
         folder = os.path.join(self.tmp.name, "unpadded")

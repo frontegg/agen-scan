@@ -29,7 +29,8 @@ ROLES = {"user": USER, "assistant": ASSISTANT, "tool": TOOL_RESULT}
 # Content types known from the parsers that hold no text this reader reads: counted in `skipped`.
 NOT_READ = frozenset({"thoughts", "reasoning_recap", "tether_quote", "tether_browsing_display", "sonic_webpage",
                       "system_error", "computer_output", "user_editable_context"})
-KNOWN_PARTS = frozenset({"image_asset_pointer"})
+# Media parts: known, no text. Voice mode adds the two audio ones beside its `audio_transcription` part.
+KNOWN_PARTS = frozenset({"image_asset_pointer", "audio_asset_pointer", "real_time_user_audio_video_asset_pointer"})
 MAX_KEYS = 20
 
 
@@ -221,7 +222,8 @@ def _message(msg: dict, base: dict, started: str, stats: ReadStats) -> Record | 
 
 
 def _parts(parts: Any, stats: ReadStats) -> str:
-    """The string parts of a text or multimodal_text content. Other parts are counted, not read."""
+    """The string parts of a text or multimodal_text content, and the `text` of `audio_transcription` parts
+    (voice mode: what was said). Other parts are counted, not read."""
     if not isinstance(parts, list):
         stats.unrecognized["content:parts_not_list"] += 1
         return ""
@@ -233,6 +235,11 @@ def _parts(parts: Any, stats: ReadStats) -> str:
             kind = part.get("content_type")
             if not isinstance(kind, str):  # a list or an object cannot be a set member: count its type
                 stats.unrecognized[f"part:{type(kind).__name__}"] += 1
+            elif kind == "audio_transcription":
+                if isinstance(part.get("text"), str):
+                    texts.append(part["text"])
+                else:
+                    stats.unrecognized["part:audio_transcription:text"] += 1
             elif kind in KNOWN_PARTS:
                 stats.skipped[f"part:{kind}"] += 1
             else:

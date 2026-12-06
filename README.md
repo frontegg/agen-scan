@@ -246,7 +246,8 @@ agen-scan scan --chatgpt-export /path/to/chatgpt-export.zip --out ./agen-scan-re
 - User, assistant and tool messages are read; system messages are not. An
   assistant message to a tool (its `recipient` is not `all`, for example
   `python` or `browser`) is a tool call with that tool name. Text,
-  code and code output are read. Images, reasoning (`thoughts`) and other
+  code and code output are read, and in voice mode the transcription of
+  what was said. Images, audio, video, reasoning (`thoughts`) and other
   content types are counted in the read statistics of the report, not read.
 - OpenAI publishes no schema for the export. The field names come from
   open-source parsers. If the scan stops with "the export format is not
