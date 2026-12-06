@@ -79,6 +79,8 @@ def mcp_server_of(tool_name: str) -> Optional[str]:
 
 
 BUILT_IN = "Claude built-in tools"
+# The built-in tools of each product stay in their own bucket: ChatGPT's python or Codex's shell is not Claude.
+BUILT_IN_OF_SOURCE = {"chatgpt_export": "ChatGPT built-in tools", "codex": "Codex built-in tools"}
 URL_RE = re.compile(r"https?://[^\s\"'<>\\)\]}]{4,2000}")
 MAX_URLS_PER_CALL = 20
 
@@ -92,7 +94,7 @@ def connector_of(rec: Record) -> str:
         return server
     if ":" in rec.tool_name:
         return rec.tool_name.rsplit(":", 1)[0]
-    return BUILT_IN
+    return BUILT_IN_OF_SOURCE.get(rec.source, BUILT_IN)
 
 
 def short_tool(rec: Record) -> str:

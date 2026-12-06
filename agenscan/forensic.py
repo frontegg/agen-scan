@@ -355,7 +355,8 @@ def _connectors(calls: list[dict]) -> str:
             '<div class="warn"><b>These pages hold prompt text and clear secrets.</b> Keep the folder on this '
             "machine.</div>"
             f'<p class="mute">{len(calls):,} tool calls. A connector is the integration that owns the tool. '
-            f'"{_e(BUILT_IN)}" are the tools of the product, for example web search and file tools.</p>'
+            f'"{_e(BUILT_IN)}" (and the same for ChatGPT and Codex) are the tools of the product, for example web '
+            "search and file tools.</p>"
             "<h2>Connectors</h2>" + _table(["Connector", "Server", "Calls", "Users", "Period"], summary)
             + "<h2>Calls of each connector</h2><p class=\"mute\">Who called which tool, when, and with which URL. "
               "Newest first.</p>" + conn
