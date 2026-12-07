@@ -1,7 +1,8 @@
 agenscan-model contains data derived from the following works.
 
-potion-base-8M
-  Copyright (c) 2024 Minish Lab. MIT License (full text below).
+potion-base-8M by Minish Lab
+  MIT License (full text below). Copyright (c) 2024 Thomas van Dongen: the notice of the
+  model2vec LICENSE (https://github.com/MinishLab/model2vec); the model card says MIT.
   https://huggingface.co/minishlab/potion-base-8M
   Revision bf8b056651a2c21b8d2565580b8569da283cab23. The weights in this package are a
   fine-tuned copy of this model.
@@ -16,7 +17,7 @@ potion-base-8M licence
 
 MIT License
 
-Copyright (c) 2024 Minish Lab
+Copyright (c) 2024 Thomas van Dongen
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
