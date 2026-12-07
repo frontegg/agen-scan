@@ -67,7 +67,7 @@ class MockApi(BaseHTTPRequestHandler):
         if p == "/v1/compliance/apps/chats/claude_chat_1/messages":
             if MockApi.fail_once["500"]:
                 MockApi.fail_once["500"] = False
-                return self._send(500, {"error": {"type": "api_error", "message": "oops"}})
+                return self._send(500, {"error": {"type": "api_error", "message": "oops"}}, {"x-should-retry": "true"})
             if "after_id" not in q:
                 return self._send(200, {"id": "claude_chat_1", "user": {"id": "user_1",
                                         "email_address": "dana@example.com"}, "project_id": "proj1",
@@ -159,12 +159,22 @@ class ApiTest(unittest.TestCase):
         first = [c for c in MockApi.calls if c[0] == "/v1/compliance/apps/chats"][0][1]
         self.assertRegex(first["created_at.gte"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
+    def test_max_chats_equal_to_all_chats_is_not_a_limit(self):
+        # The mock org has 2 chats that are not deleted: a limit of 2 reads all of them, so no note.
+        for limit in (2, 3):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as tmp:
+                manifest = claude_api.fetch(self.client(), tmp, max_chats=limit, sessions=False, log=lambda m: None)
+                self.assertEqual(manifest["chats"], 2)
+                self.assertFalse(any("max-chats" in n for n in manifest["notes"]), manifest["notes"])
+
     def test_sessions_not_available_is_a_note(self):
         MockApi.sessions_available = False
         with tempfile.TemporaryDirectory() as tmp:
             manifest = claude_api.fetch(self.client(), tmp, log=lambda m: None)
+            _, stats = claude_api_dump.read(tmp)
         self.assertEqual(manifest["sessions"], 0)
         self.assertTrue(any("local sessions not read" in n for n in manifest["notes"]))
+        self.assertEqual(stats.warnings, [f"fetch-claude: {n}" for n in manifest["notes"]])  # the report shows them
 
     def test_bad_key_stops(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,6 +209,50 @@ class ApiTest(unittest.TestCase):
         self.assertRegex(err.getvalue(), r"(?m)^error: cannot write " + re.escape(out) + r"\S*: No space left on device$")
         self.assertNotIn("Traceback", err.getvalue())
 
+    def test_redirect_is_not_followed(self):
+        """A 3xx would send the key to another host: it is an error, and the second listener gets no request."""
+        hits = []
+
+        class Other(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hits.append(self.headers.get("x-api-key"))
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"data": [], "next_page": null}')
+
+        class Redirect(Other):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("location", f"http://127.0.0.1:{other.server_port}{self.path}")
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+        other = HTTPServer(("127.0.0.1", 0), Other)
+        first = HTTPServer(("127.0.0.1", 0), Redirect)
+        for server in (other, first):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        client = claude_api.Client("test-key", f"http://127.0.0.1:{first.server_port}", sleep=self.sleeps.append)
+        with self.assertRaisesRegex(claude_api.ApiError, r"^HTTP 302: .*Redirects are not followed"):
+            client.get("/v1/compliance/organizations")
+        self.assertEqual(hits, [])
+        self.assertEqual(self.sleeps, [])  # no retry
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            env = {claude_api.KEY_ENV: "test-key", "AGEN_SCAN_API_BASE": f"http://127.0.0.1:{first.server_port}"}
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["scan", "--fetch-claude", os.path.join(tmp, "dump"), "--model", "off",
+                                 "--out", os.path.join(tmp, "report")])
+        self.assertEqual(code, 2)
+        self.assertIn("error: HTTP 302: the API sent a redirect. Redirects are not followed", err.getvalue())
+        self.assertEqual(hits, [])
+
     def test_dump_reader_rejects_other_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(InputError):
@@ -208,6 +262,101 @@ class ApiTest(unittest.TestCase):
             open(os.path.join(tmp, "chats", "x.json"), "w").write('{"id": "c", "chat_messages": "nope"}')
             with self.assertRaisesRegex(InputError, "0 records parsed"):
                 claude_api_dump.read(tmp)
+
+
+class Scripted(BaseHTTPRequestHandler):
+    """Answers each request with the next (status, headers, body) of `script`, and records the query."""
+    script: list = []
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        Scripted.seen.append({k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
+        status, headers, doc = Scripted.script.pop(0)
+        body = json.dumps(doc).encode()
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _page(last, more):
+    return 200, {}, {"data": [{"id": last}], "has_more": more, "last_id": last}
+
+
+def _fail(status, message, **headers):
+    return status, {"request-id": f"req_{status}", **headers}, {
+        "type": "error", "error": {"type": "api_error", "message": message}}
+
+
+class RetryTest(unittest.TestCase):
+    """Retry and error rules of the Compliance API (design §12, Anthropic compliance errors page)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), Scripted)
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def run_script(self, script, call):
+        Scripted.script, Scripted.seen = list(script), []
+        with mock.patch("time.sleep") as sleep:
+            client = claude_api.Client("test-key", self.base)
+            try:
+                result, error = call(client), None
+            except claude_api.ApiError as exc:
+                result, error = None, exc
+        self.assertEqual(Scripted.script, [], "every scripted answer is used")
+        return result, error, [c.args[0] for c in sleep.call_args_list], Scripted.seen
+
+    def test_retry_rules(self):
+        pages = lambda c: [p["last_id"] for p in c.cursor_pages("/v1/compliance/apps/chats", {"limit": 2})]
+        # 429 with retry-after: wait that long, then ask for the same page (the cursor is kept).
+        result, error, sleeps, seen = self.run_script(
+            [_page("a", True), _fail(429, "slow down", **{"retry-after": "3"}), _page("b", False)], pages)
+        self.assertEqual((result, error, sleeps), (["a", "b"], None, [3.0]))
+        self.assertEqual([q.get("after_id") for q in seen], [None, "a", "a"])
+        # 429 without retry-after: the back-off.
+        result, _, sleeps, _ = self.run_script([_fail(429, "slow down"), _page("a", False)], pages)
+        self.assertEqual((result, sleeps), (["a"], [1]))
+        # retry-after over 120 s: at most 120 s (README).
+        result, _, sleeps, _ = self.run_script(
+            [_fail(429, "slow down", **{"retry-after": "900"}), _page("a", False)], pages)
+        self.assertEqual((result, sleeps), (["a"], [120]))
+        # 500 without x-should-retry: no retry.
+        _, error, sleeps, seen = self.run_script([_fail(500, "internal")], pages)
+        self.assertEqual((error.status, sleeps, len(seen)), (500, [], 1))
+        # 500 with x-should-retry: true: retried.
+        result, _, sleeps, _ = self.run_script(
+            [_fail(500, "internal", **{"x-should-retry": "true"}), _page("a", False)], pages)
+        self.assertEqual((result, sleeps), (["a"], [1]))
+        # 502, 503, 504, 529: back off from 1 s, doubling.
+        result, _, sleeps, _ = self.run_script(
+            [_fail(503, "busy"), _fail(529, "overloaded"), _fail(502, "gw"), _fail(504, "gw"), _page("a", False)],
+            pages)
+        self.assertEqual((result, sleeps), (["a"], [1, 2, 4, 8]))
+        # 403: no retry; the error line shows error.message and request-id.
+        _, error, sleeps, seen = self.run_script([_fail(403, "missing scope read:compliance_user_data")], pages)
+        self.assertEqual((sleeps, len(seen)), ([], 1))
+        self.assertEqual(str(error), "HTTP 403: missing scope read:compliance_user_data (request-id req_403)")
+
+    def test_backoff_stops_at_60_seconds(self):
+        client_call = lambda c: c.get("/v1/compliance/apps/chats")
+        script = [_fail(503, "busy")] * 7 + [_page("a", False)]
+        Scripted.script, Scripted.seen = list(script), []
+        with mock.patch("time.sleep") as sleep:
+            client = claude_api.Client("test-key", self.base, max_retries=7)
+            client_call(client)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4, 8, 16, 32, 60])
 
 
 if __name__ == "__main__":

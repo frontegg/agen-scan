@@ -4,8 +4,8 @@
 #   2. docker compose build scan               # after each git pull
 #   3. docker compose run --rm scan --claude-export /input/export.zip
 #
-# On Linux, set AGEN_SCAN_UID and AGEN_SCAN_GID to your user (./agen-scan does it),
-# so that the container can write the report.
+# On Linux, first run `export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)`,
+# so that the containers can write the report and the fetch folder.
 name: agen-scan
 
 services:
@@ -35,7 +35,9 @@ services:
     cap_drop: [ALL]
     entrypoint: ["python", "-m", "agenscan", "inspect"]
 
-  # Claude Enterprise only: reads the Compliance API into ./input/claude-api. It needs the internet.
+  # Claude Enterprise only: reads the Compliance API into a new folder ./input/claude-api-<UTC date-time>
+  # (a fetch writes only into a new or empty folder). It needs the internet. Extra options go after the
+  # service name: `docker compose run --rm fetch --since-days 90`; a later `--out /input/NAME` replaces the folder.
   fetch:
     image: agen-scan:local
     build: .
@@ -48,4 +50,5 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    entrypoint: ["python", "-m", "agenscan", "fetch-claude", "--out", "/input/claude-api"]
+    # Compose cannot make a date, so the shell in the image does ($$ is a literal $ for compose).
+    entrypoint: ["sh", "-c", "exec python -m agenscan fetch-claude --out \"/input/claude-api-$$(date -u +%Y%m%dT%H%M%SZ)\" \"$$@\"", "fetch"]

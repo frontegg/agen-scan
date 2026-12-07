@@ -23,15 +23,43 @@ KEY_ENV = "ANTHROPIC_COMPLIANCE_ACCESS_KEY"
 TOOL_BLOCK_LIMIT = 50_000
 
 
+RETRY_STATUS = (502, 503, 504, 529)  # back off and retry; 429 and 500 have their own rules
+MAX_WAIT = 60                        # the back-off doubles from 1 s up to this
+
+
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
-        super().__init__(f"HTTP {status}: {message}")
+    """An API error. The text shows `error.message` and the `request-id` header, never the key."""
+
+    def __init__(self, status: int, message: str, request_id: str = ""):
+        rid = f" (request-id {request_id})" if request_id else ""
+        super().__init__(f"HTTP {status}: {message}{rid}")
         self.status = status
+        self.request_id = request_id
+
+
+def _retry_wait(status: int, headers, backoff: float) -> float | None:
+    """Seconds to wait before the same request again, or None for no retry (Anthropic compliance errors page).
+
+    429: `retry-after`, else the back-off. 500: only with `x-should-retry: true`. 502/503/504/529: the back-off.
+    Any other status (400, 401, 403, 404, 409, ...): no retry."""
+    if status == 429:
+        wait = (headers.get("retry-after") or "").strip()
+        return min(float(wait), 120) if wait.replace(".", "", 1).isdigit() else backoff
+    if status == 500:
+        return backoff if (headers.get("x-should-retry") or "").strip().lower() == "true" else None
+    return backoff if status in RETRY_STATUS else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would send the key to another URL: never follow one. urllib then raises the 3xx as HTTPError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class Client:
     def __init__(self, key: str, base_url: str = DEFAULT_BASE, timeout: int = 300, max_retries: int = 6,
-                 sleep=time.sleep):
+                 sleep=None):
         parsed = urllib.parse.urlsplit(base_url)
         local = parsed.hostname in ("127.0.0.1", "localhost", "::1")
         if parsed.scheme != "https" and not local:
@@ -40,10 +68,15 @@ class Client:
         self._key = key
         self.timeout = timeout
         self.max_retries = max_retries
-        self._sleep = sleep
+        self._sleep = sleep  # None: time.sleep, looked up at each wait
         self.requests = 0
+        self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def _wait(self, seconds: float) -> None:
+        (self._sleep or time.sleep)(seconds)
 
     def get(self, path: str, params: dict | None = None) -> dict:
+        """One GET. A retry sends the same URL, so a page cursor (`after_id`, `page`) is kept."""
         query = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v is not None})
         url = f"{self.base}{path}" + (f"?{query}" if query else "")
         backoff = 1
@@ -51,22 +84,26 @@ class Client:
             req = urllib.request.Request(url, headers={"x-api-key": self._key, "anthropic-version": API_VERSION})
             self.requests += 1
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with self._opener.open(req, timeout=self.timeout) as resp:
                     return json.loads(resp.read())
             except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace")[:500]
+                body = exc.read().decode("utf-8", "replace")
+                headers = exc.headers
                 exc.close()
-                retry = exc.code == 429 or exc.code >= 500
-                if not retry or attempt == self.max_retries:
-                    raise ApiError(exc.code, _error_message(body)) from None
-                wait = exc.headers.get("retry-after")
-                self._sleep(min(float(wait), 120) if wait and wait.replace(".", "", 1).isdigit() else backoff)
-                backoff = min(backoff * 2, 60)
+                if 300 <= exc.code < 400:
+                    raise ApiError(exc.code, "the API sent a redirect. Redirects are not followed: the key "
+                                   "stays on the API host", (headers.get("request-id") or "").strip()[:100]) from None
+                error = ApiError(exc.code, _error_message(body), (headers.get("request-id") or "").strip()[:100])
+                wait = _retry_wait(exc.code, headers, backoff)
+                if wait is None or attempt == self.max_retries:
+                    raise error from None
+                self._wait(wait)
+                backoff = min(backoff * 2, MAX_WAIT)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 if attempt == self.max_retries:
                     raise ApiError(0, str(exc)) from None
-                self._sleep(backoff)
-                backoff = min(backoff * 2, 60)
+                self._wait(backoff)
+                backoff = min(backoff * 2, MAX_WAIT)
         raise ApiError(0, "retries used up")  # pragma: no cover
 
     def cursor_pages(self, path: str, params: dict):
@@ -91,10 +128,12 @@ class Client:
 
 
 def _error_message(body: str) -> str:
+    """`error.message` of the error body (parsed whole, then cut), else the start of the body."""
     try:
-        return str(json.loads(body).get("error", {}).get("message") or body)
+        message = json.loads(body).get("error", {}).get("message")
     except (ValueError, AttributeError):
-        return body
+        message = None
+    return str(message or body)[:500]
 
 
 def _write(path: str, doc) -> None:
@@ -118,6 +157,7 @@ def fetch(client: Client, out_dir: str, since_days: int | None = None, max_chats
         datetime.timezone.utc).isoformat(timespec="seconds"), "since": since, "chats": 0, "chats_deleted": 0,
         "sessions": 0, "notes": []}
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    os.chmod(out_dir, 0o700)  # also a folder that was there: the dump holds prompt text (design §12)
 
     users: dict[str, str] = {}
     try:
@@ -131,13 +171,17 @@ def fetch(client: Client, out_dir: str, since_days: int | None = None, max_chats
     _write(os.path.join(out_dir, "users.json"), users)
 
     params = {"limit": 1000, "order_by": "created_at", "created_at.gte": since}
+    cut = False  # True only when a chat that is not deleted is left out because of --max-chats
     for page in client.cursor_pages("/v1/compliance/apps/chats", params):
         for chat in page.get("data", []):
-            if max_chats is not None and manifest["chats"] >= max_chats:
-                break
+            full = max_chats is not None and manifest["chats"] >= max_chats
             if chat.get("deleted_at"):
-                manifest["chats_deleted"] += 1
+                if not full:
+                    manifest["chats_deleted"] += 1
                 continue
+            if full:
+                cut = True
+                break
             messages, meta = [], chat
             path = f"/v1/compliance/apps/chats/{urllib.parse.quote(chat['id'], safe='')}/messages"
             for mpage in client.cursor_pages(path, {"limit": 1000, "tool_use_input_max_chars": TOOL_BLOCK_LIMIT,
@@ -149,7 +193,7 @@ def fetch(client: Client, out_dir: str, since_days: int | None = None, max_chats
             manifest["chats"] += 1
             if manifest["chats"] % 100 == 0:
                 log(f"fetched {manifest['chats']} chats")
-        if max_chats is not None and manifest["chats"] >= max_chats:
+        if cut:
             manifest["notes"].append(f"stopped at --max-chats {max_chats}")
             break
 

@@ -107,8 +107,26 @@ class ForensicTest(unittest.TestCase):
         self.assertEqual((connector_of(call), short_tool(call)), ("Work apps", "call-tool > send_message"))
         self.assertEqual(connector_of(Record("s", "u", "c", TOOL_CALL, tool_name="mcp__jira__get")), "jira")
         self.assertEqual(connector_of(Record("s", "u", "c", TOOL_CALL, tool_name="bash")), "Claude built-in tools")
+        self.assertEqual(connector_of(Record("chatgpt_export", "u", "c", TOOL_CALL, tool_name="python")),
+                         "ChatGPT built-in tools")
+        self.assertEqual(connector_of(Record("codex", "u", "c", TOOL_CALL, tool_name="shell")),
+                         "Codex built-in tools")
         self.assertEqual(urls_in('a https://a.example/x, "https://b.example/y" https://a.example/x'),
                          ["https://a.example/x", "https://b.example/y"])
+
+    def test_built_in_tools_of_each_product_stay_apart(self):
+        recs = [Record("chatgpt_export", "dana", "g1", TOOL_CALL, tool_name="python", timestamp="2026-01-02T10:00:00Z"),
+                Record("chatgpt_export", "dana", "g1", TOOL_CALL, tool_name="browser", timestamp="2026-01-02T10:01:00Z")]
+        only_chatgpt = analyze(iter(recs))
+        self.assertEqual(set(only_chatgpt.connectors), {"ChatGPT built-in tools"})
+        self.assertEqual(only_chatgpt.connectors["ChatGPT built-in tools"]["calls"], 2)
+        claude = Record("claude_export", "lee", "c9", TOOL_CALL, tool_name="web_search",
+                        timestamp="2026-01-02T10:02:00Z")
+        mixed = analyze(iter(recs + [claude]))
+        self.assertEqual(mixed.connectors["ChatGPT built-in tools"]["calls"], 2)
+        self.assertEqual(mixed.connectors["Claude built-in tools"]["calls"], 1)
+        html = report.to_html(report.build(only_chatgpt, {}, ["x"]))
+        self.assertNotIn("Claude built-in tools", html)
 
     def test_main_report_shows_connectors_and_hosts_without_the_url_path(self):
         doc = report.build(analyze(iter(_records())), {}, ["x"])
