@@ -63,6 +63,9 @@ class WorkflowTests(unittest.TestCase):
         # a new version waits for approval in ghcr; a sha tag goes through ghcr-sha (main only, no reviewer)
         self.assertRegex(j["publish"], r"(?m)^    environment: \$\{\{ needs\.build\.outputs\.release == 'true' "
                                        r"&& 'ghcr' \|\| 'ghcr-sha' \}\}$")
+        # one publish at a time, never cancelled half way
+        self.assertRegex(j["publish"], r"(?m)^    concurrency:\n      group: image-publish\n"
+                                       r"      cancel-in-progress: false$")
 
     def test_actions_pinned_by_sha(self):
         for name, block in jobs().items():
@@ -115,9 +118,15 @@ class WorkflowTests(unittest.TestCase):
         attests = [i for i, s in enumerate(st) if "actions/attest-build-provenance@" in s]
         self.assertEqual(len(attests), 2)
         self.assertGreater(min(attests), build)
+        subjects = sorted(st[i].split("subject-name: ")[1].split("\n")[0] for i in attests)
+        self.assertEqual(subjects, ["${{ steps.tags.outputs.ghcr }}", "index.${{ steps.tags.outputs.dockerhub }}"])
+        # the git tag comes right after the push, before anything else can fail
         tag = one(st, "git/refs")
         self.assertIn("if: needs.build.outputs.release == 'true'", st[tag])
-        self.assertGreater(tag, max(attests))
+        self.assertEqual(tag, build + 1)
+        g = st[guard]
+        self.assertIn("not found|manifest unknown", g)                # only a clear miss counts as new
+        self.assertIn("cannot check", g)
 
     def run_tags(self, release, version="1.0.0"):
         st = steps(jobs()["publish"])
@@ -130,6 +139,24 @@ class WorkflowTests(unittest.TestCase):
                    "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "Frontegg/agen-scan"}
             subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
             return dict(l.split("=", 1) for l in out.read_text().splitlines())
+
+    def run_guard(self, inspect_exit, inspect_out):
+        st = steps(jobs()["publish"])
+        step = st[one(st, "never overwrite")]
+        script = "\n".join(l[10:] for l in step.split("run: |\n", 1)[1].splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_ = Path(tmp)
+            fake = bin_ / "docker"
+            fake.write_text(f"#!/bin/sh\necho '{inspect_out}'\nexit {inspect_exit}\n")
+            fake.chmod(0o755)
+            env = {"PATH": f"{bin_}:/usr/bin:/bin", "VERSION": "1.0.0",
+                   "DOCKERHUB": "docker.io/frontegg/agen-scan", "GHCR": "ghcr.io/frontegg/agen-scan"}
+            return subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True).returncode
+
+    def test_publish_once_guard(self):
+        self.assertEqual(self.run_guard(1, "ERROR: docker.io/frontegg/agen-scan:1.0.0: not found"), 0)
+        self.assertNotEqual(self.run_guard(0, "Name: docker.io/frontegg/agen-scan:1.0.0"), 0)   # exists
+        self.assertNotEqual(self.run_guard(1, "ERROR: toomanyrequests: rate limit"), 0)         # unknown error
 
     def test_tags(self):
         sha = f"sha-{SHA[:12]}"
