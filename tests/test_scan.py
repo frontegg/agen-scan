@@ -135,6 +135,76 @@ class ReportTest(Base):
         self.assertIn("more findings are in findings.json", report.to_html(doc))
 
 
+    SALES = ("Talk to Agen.co", "Close the gaps", "Agen.co controls it", "Agen.co module", "Browser Shield",
+             "Endpoint Shield", "MCP Gateway", "AI Gateway", "Threat Analyser", "Discovery")
+
+    def test_html_is_offline_and_has_no_sales_copy(self):
+        html = report.to_html(self.doc())
+        # Links and CSS: only https://agen.co leaves the page. A URL can show as data only inside <code>
+        # (an MCP target from the input); it is text, not a link.
+        self.assertEqual([h for h in re.findall(r'href="([^"]*)"', html) if not h.startswith("#")],
+                         ["https://agen.co"])
+        self.assertIn("https://mcp.example.com", html)  # the fixture has an MCP target with a URL
+        outside_code = re.sub(r"<code>.*?</code>", "", html, flags=re.S)
+        self.assertEqual(re.findall(r"https?://[^\s\"'<>)]+", outside_code), ["https://agen.co"])
+        for marker in ("<link", "<img", "<svg", "<script", "src=", "@import", "url(", "@font-face"):
+            self.assertNotIn(marker, html)
+        for words in self.SALES:
+            self.assertNotIn(words, html)
+        self.assertEqual(html.count("Agen.co"), 2)  # "by Agen.co" in the header and in the footer line
+        self.assertIn('<a href="https://agen.co">agen.co</a>', html)
+        self.assertNotIn("animation", html)  # no blinking cursor
+
+    def test_html_theme_tokens_and_fonts(self):
+        html = report.to_html(self.doc())
+        css = html[html.index("<style>"):html.index("</style>")]
+        self.assertIn("@media screen and (prefers-color-scheme: dark)", css)
+        self.assertIn("@media print", css)
+        rules = css[css.index("}", css.index("--sans")):]  # after the first :root block
+        rules = re.sub(r":root\{[^}]*\}", "", rules)
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,6}\b|rgba?\(", rules), [])  # every colour is a token
+        self.assertIn("font:15px/1.65 var(--mono)", css)
+
+    def test_command_line_shows_input_names_only(self):
+        doc = self.doc()
+        doc["inputs"] = ["claude_export: claude-export.zip", "chatgpt_export: input 1", "device_bundles: lee/bundles"]
+        doc["forensic"] = True
+        html = report.to_html(doc)
+        cmd = html[html.index('<pre class="cmd"'):html.index("</pre>")]
+        self.assertIn("aria-label=\"Command that produced this report: agen-scan scan --claude-export "
+                      "claude-export.zip --chatgpt-export &#x27;input 1&#x27; --device-bundles lee/bundles "
+                      "--forensic\"", cmd)
+        self.assertIn('<span class="flag">--claude-export</span> claude-export.zip', cmd)
+        self.assertNotIn("--out", cmd)
+        self.assertIn("[info]</span> input: Claude organization data export (claude-export.zip)", html)
+        for inputs in ([], ["export"]):
+            doc["inputs"], doc["forensic"] = inputs, False
+            html = report.to_html(doc)
+            self.assertIn("Command that produced this report: agen-scan scan\"", html)
+
+    def test_score_shows_once_and_tables_are_regions(self):
+        doc = self.doc()
+        html = report.to_html(doc)
+        score = f'{doc["risk"]["score"]} <small>/ 100</small>'
+        self.assertEqual(html.count(score), 1)
+        self.assertNotIn(str(doc["risk"]["score"]), html[html.index("<h1"):html.index("</h1>")])
+        level = doc["risk"]["level"]
+        self.assertIn(f"<p>Level: {level.capitalize()} <span class=\"tag", html)
+        self.assertIn(f"[{level.upper()}]</span></p>", html)
+        tables = html.count("<table>")
+        self.assertGreater(tables, 5)
+        self.assertEqual(html.count('<div class="tw" role="region" tabindex="0" aria-labelledby="cap-'), tables)
+        self.assertEqual(html.count("<caption id=\"cap-"), tables)
+        self.assertIn('<p class="meter" aria-hidden="true">', html)
+        self.assertRegex(html, r'<span class="k-info">\[info\]</span> \d+ connectors give the assistant access')
+        for tag in ("[CRITICAL]", "[HIGH]", "[MEDIUM]", "[LOW]"):
+            self.assertIn(tag, html)
+        # "Do this first" comes right after the score, before the long tables.
+        self.assertLess(html.index('id="score"'), html.index('id="actions"'))
+        self.assertLess(html.index('id="actions"'), html.index('id="categories"'))
+        self.assertIn("Prevent", html.replace("prevent", "Prevent"))
+
+
 class CategoryStateTest(Base):
     def by_cat(self, **kw):
         return summarize(analyze(self.records(), **kw))["by_category"]
@@ -195,9 +265,10 @@ class CategoryStateTest(Base):
         tail = [k for k, v in by_cat.items() if v["state"] != "found"]
         self.assertEqual(tail, [c for c in CATEGORIES if c in tail])
         html = report.to_html(self.doc(analyze(self.records())))
-        row = html.split("HR data</a>")[1].split('<div class="catrow">')[0]
-        self.assertNotIn('class="sev', row)
-        self.assertNotIn('class="bar"', row)
+        row = re.search(r'<tr><th scope="row">HR data</th>(.*?)</tr>', html).group(1)
+        self.assertNotIn('class="tag', row)  # no severity tag: the level cell is a dash
+        self.assertIn("<td>—</td>", row)
+        self.assertIn("Not scanned. The local model was off (--model off).", row)
         md = report.to_markdown(self.doc(analyze(self.records())))
         self.assertIn("| HR data | Not scanned. The local model was off (--model off). | — | 0 | 0 |", md)
 
@@ -1187,8 +1258,10 @@ class CliTest(Base):
         self.assertEqual(code, 0, err)
         html, md = self.text("report.html"), self.text("report.md")
         self.assertIn(f"{self.SCOPE_LINE} 1 of 10 categories not checked.", html)
-        self.assertLess(html.index("class=\"lead\""), html.index(self.SCOPE_LINE))
-        self.assertLess(html.index(self.SCOPE_LINE), html.index('class="dialbox"'))
+        # The caveat sits in the risk score block, at full contrast, before the score parts.
+        block = html[html.index('class="score-block"'):html.index("Risk score drivers</caption>")]
+        self.assertIn(f'<p class="note">{self.SCOPE_LINE} 1 of 10 categories not checked.</p>', block)
+        self.assertEqual(html.count(self.SCOPE_LINE), 1)
         head = md[:md.index("## Risk by category")]
         self.assertIn(f"{self.SCOPE_LINE} 1 of 10 categories not checked.", head)
 
@@ -1284,14 +1357,15 @@ class CliTest(Base):
         html = self.text("report.html")
         view = html[html.index('id="coverage"'):]
         for head in ("Precision", "Recall", "Positives (n_pos)", "Flagged (n_flagged)", "Gate"):
-            self.assertIn(f"<th>{head}</th>", view)
-        row = re.search(r"<tr><td>HR data</td>(.*?)</tr>", view).group(1)
-        for cell in ("0.90", "0.80", "10", "covered"):
-            self.assertIn(f"<td>{cell}</td>", row)
-        self.assertIn("not_covered", re.search(r"<tr><td>Customer data</td>(.*?)</tr>", view).group(1))
+            self.assertRegex(view, rf'<th scope="col"( class="n")?>{re.escape(head)}</th>')
+        row = re.search(r'<tr><th scope="row">HR data</th>(.*?)</tr>', view).group(1)
+        for cell in ("0.90", "0.80", "10"):
+            self.assertIn(f'<td class="n">{cell}</td>', row)
+        self.assertIn("<td>covered</td>", row)
+        self.assertIn("not_covered", re.search(r'<tr><th scope="row">Customer data</th>(.*?)</tr>', view).group(1))
         shutil.rmtree(self.out)
         self.scan("--model", "off")
-        self.assertNotIn("<th>Precision</th>", self.text("report.html"))
+        self.assertNotIn(">Precision</th>", self.text("report.html"))
 
     def test_model_finding_shows_threshold(self):
         with self.stub():
@@ -1584,3 +1658,38 @@ class ModelScanTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenReportTests(unittest.TestCase):
+    """After a scan, report.html opens only in an interactive terminal, only on exit 0, never with --no-open."""
+
+    def _args(self, out, no_open=False):
+        import argparse
+        return argparse.Namespace(out=out, no_open=no_open)
+
+    def _run(self, out, code=0, tty=True, no_open=False, platform="darwin"):
+        from unittest import mock
+        import agenscan.__main__ as cli
+        with mock.patch.object(cli.sys, "platform", platform), \
+                mock.patch.object(cli.sys.stdout, "isatty", return_value=tty), \
+                mock.patch.object(cli.sys.stderr, "isatty", return_value=tty), \
+                mock.patch.object(cli.subprocess, "Popen") as popen:
+            cli._open_report(self._args(out, no_open), code)
+        return popen
+
+    def test_opens_on_success_in_a_terminal(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            popen = self._run(out)
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args[0][0], ["open", os.path.join(os.path.abspath(out), "report.html")])
+
+    def test_never_opens_when_not_wanted(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            self.assertFalse(self._run(out, code=2).called)            # the scan failed
+            self.assertFalse(self._run(out, tty=False).called)         # CI, a pipe, docker run without -t
+            self.assertFalse(self._run(out, no_open=True).called)      # --no-open
+            self.assertFalse(self._run(out, platform="linux").called)  # no desktop (no DISPLAY in this test)
+        with tempfile.TemporaryDirectory() as out:
+            self.assertFalse(self._run(out).called)                    # no report.html

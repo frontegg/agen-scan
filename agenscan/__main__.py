@@ -89,6 +89,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--pseudonymize-users", action="store_true", help="replace user names with stable pseudonyms")
     s.add_argument("--isolate", action="store_true",
                    help="run the scan with no network at the OS level (Linux: unshare -rn; macOS: sandbox-exec)")
+    s.add_argument("--no-open", action="store_true",
+                   help="do not open report.html when the scan ends (it opens only in an interactive terminal)")
     s.add_argument("--forensic", action="store_true",
                    help="also write forensic pages (REPORT/forensic) that show each finding in its conversation. "
                         "They hold prompt text and secrets.")
@@ -825,8 +827,11 @@ def main(argv=None) -> int:
     if args.command == "scan" and args.isolate:
         if not _is_isolated_child():
             if args.fetch_claude:
-                return _fetch_then_isolate(args, argv, parser.scan_parser)
-            return _run_isolated(argv)
+                code = _fetch_then_isolate(args, argv, parser.scan_parser)
+            else:
+                code = _run_isolated(argv)
+            _open_report(args, code)  # here, in the parent: the isolated child cannot start a browser
+            return code
         if not _isolated_ok():
             _err(UNAVAILABLE)
             return 2
@@ -836,8 +841,48 @@ def main(argv=None) -> int:
         if code and run.fetched:  # the fetch ended; a later step failed
             _err(f"note: {run.fetched} stays and holds the fetched chats. Scan it again with "
                  f"--claude-api-dump {run.fetched}.")
+        if not args.isolate:  # with --isolate the parent opens it
+            _open_report(args, code)
         return code
     return _other_command(args)
+
+
+def _opener(path: str):
+    """The command that opens `path` in the default browser, or None when there is no desktop to open it on.
+    Not the webbrowser module: on a Linux server it can start a text browser inside this terminal."""
+    if sys.platform == "darwin":
+        return ["open", path]
+    if sys.platform.startswith("linux") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        tool = shutil.which("xdg-open")
+        return [tool, path] if tool else None
+    return None
+
+
+def _open_report(args, code: int) -> None:
+    """After a scan that ended with exit 0, open report.html. Only in an interactive terminal (not in CI, a
+    pipe or `docker run` without -t), never with --no-open. Runs after the egress guard has ended: the guard
+    blocks new processes. A failure to open is a note, never an error: the report is written."""
+    if code != 0 or getattr(args, "no_open", False) or not (sys.stdout.isatty() and sys.stderr.isatty()):
+        return
+    path = os.path.abspath(os.path.join(args.out, "report.html"))
+    if not os.path.isfile(path):
+        return
+    if sys.platform == "win32":
+        try:
+            os.startfile(path)  # noqa: the Windows default browser
+        except OSError:
+            _err(f"note: cannot open the report. Open {path} in a browser.")
+            return
+    else:
+        cmd = _opener(path)
+        if cmd is None:
+            return
+        try:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            _err(f"note: cannot open the report. Open {path} in a browser.")
+            return
+    print(f"opened {path}", file=sys.stderr)
 
 
 def _scan_command(args, run: _Run, fetch_only: bool = False) -> int:
