@@ -139,8 +139,10 @@ jobs:
           fi
           echo "release=true" >> "$GITHUB_OUTPUT"   # this run made the tag, or re-runs the run that made it
           # latest only for the highest version tag: an older release (or its re-run) never moves latest back.
+          set -o pipefail   # a failed tag-list read must stop the run, not drop latest
           top=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
                 | sed 's#^refs/tags/v##' | { grep -E '^[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -n 1)
+          [ -n "$top" ] || { echo "cannot read the version tags" >&2; exit 1; }   # v$VERSION exists, so never empty
           if [ "$top" = "$VERSION" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
       - name: Choose the tags
         id: tags
@@ -187,10 +189,11 @@ jobs:
           GHCR: ${{ steps.tags.outputs.ghcr }}
         run: |
           # Only a clear "not found" means new. Any other error (network, login, rate limit) stops the run.
-          found=""
+          found="" source=""
           for image in "$DOCKERHUB" "$GHCR"; do
             if out=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}' 2>&1); then
               found="$found $(printf '%s' "$out" | tr -d '"')"
+              source="${source:-$image}"
             elif ! printf '%s' "$out" | grep -Eiq 'not found|manifest unknown'; then
               echo "cannot check $image:$VERSION: $out" >&2
               exit 1
@@ -199,12 +202,14 @@ jobs:
           set -- $found
           if [ $# -eq 0 ]; then
             echo "done=false" >> "$GITHUB_OUTPUT"
-          elif [ $# -eq 2 ] && [ "$1" = "$2" ]; then
-            echo "$VERSION is pushed already: attest $1 again" >&2
+          elif [ $# -eq 1 ] || [ "$1" = "$2" ]; then
+            # One registry only: the push stopped between the registries. Copy that digest to the other one.
+            echo "$VERSION is pushed already ($source): complete the tags and attest $1 again" >&2
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "digest=$1" >> "$GITHUB_OUTPUT"
+            echo "source=$source" >> "$GITHUB_OUTPUT"
           else
-            echo "$VERSION is in one registry only, or with two digests ($found). Fix it by hand." >&2
+            echo "$VERSION has two digests ($found). Fix it by hand." >&2
             exit 1
           fi
       # A re-run after a push that stopped half way: every tag of this run must point at the pushed digest.
@@ -214,9 +219,11 @@ jobs:
         env:
           TAGS: ${{ steps.tags.outputs.tags }}
           DIGEST: ${{ steps.published.outputs.digest }}
+          SOURCE: ${{ steps.published.outputs.source }}
         run: |
+          # From the registry that has it; to the other registry this copies the image with the same digest.
           for tag in $(printf '%s' "$TAGS" | tr ',' ' '); do
-            docker buildx imagetools create -t "$tag" "${tag%:*}@$DIGEST"
+            docker buildx imagetools create -t "$tag" "$SOURCE@$DIGEST"
           done
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build

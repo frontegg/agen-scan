@@ -155,7 +155,7 @@ class WorkflowTests(unittest.TestCase):
             out.write_text("")
             env = {"PATH": "/usr/bin:/bin", "SHA": SHA, "VERSION": version, "RELEASE": release, "LATEST": latest,
                    "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "Frontegg/agen-scan"}
-            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env, check=True, capture_output=True)
+            subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
             return dict(l.split("=", 1) for l in out.read_text().splitlines())
 
     def run_step(self, needle, fakes, env):
@@ -170,7 +170,7 @@ class WorkflowTests(unittest.TestCase):
             out = bin_ / "out"
             out.write_text("")
             full = {"PATH": f"{bin_}:/usr/bin:/bin", "GITHUB_OUTPUT": str(out), **env}
-            code = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=full, capture_output=True).returncode
+            code = subprocess.run(["bash", "-e", "-c", script], env=full, capture_output=True).returncode
             return code, dict(l.split("=", 1) for l in out.read_text().splitlines())
 
     def run_guard(self, hub, ghcr):
@@ -185,10 +185,32 @@ class WorkflowTests(unittest.TestCase):
         miss = (1, "ERROR: not found")
         self.assertEqual(self.run_guard(miss, miss), (0, {"done": "false"}))                 # new: push
         d = (0, '"sha256:aa"')
-        self.assertEqual(self.run_guard(d, d), (0, {"done": "true", "digest": "sha256:aa"}))  # re-run: attest again
-        self.assertNotEqual(self.run_guard(d, miss)[0], 0)                                   # one registry only
+        hub = "docker.io/frontegg/agen-scan"
+        self.assertEqual(self.run_guard(d, d), (0, {"done": "true", "digest": "sha256:aa", "source": hub}))
+        # the push stopped after Docker Hub: complete ghcr from Docker Hub
+        self.assertEqual(self.run_guard(d, miss), (0, {"done": "true", "digest": "sha256:aa", "source": hub}))
+        self.assertEqual(self.run_guard(miss, d)[1]["source"], "ghcr.io/frontegg/agen-scan")
         self.assertNotEqual(self.run_guard(d, (0, '"sha256:bb"'))[0], 0)                     # two digests
         self.assertNotEqual(self.run_guard((1, "toomanyrequests: rate limit"), miss)[0], 0)  # unknown error
+
+    def test_complete_the_tags(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            log = Path(log_dir) / "calls"
+            tags = ("docker.io/frontegg/agen-scan:sha-c,docker.io/frontegg/agen-scan:1.0.0,"
+                    "ghcr.io/frontegg/agen-scan:sha-c,ghcr.io/frontegg/agen-scan:latest")
+            code, _ = self.run_step("Complete the tags", {"docker": f'echo "$@" >> {log}\n'},
+                                    {"TAGS": tags, "DIGEST": "sha256:aa", "SOURCE": "docker.io/frontegg/agen-scan"})
+            self.assertEqual(code, 0)
+            self.assertEqual(log.read_text().splitlines(), [
+                f"buildx imagetools create -t {tag} docker.io/frontegg/agen-scan@sha256:aa" for tag in tags.split(",")])
+
+    def test_claim_stops_when_the_tag_list_fails(self):
+        gh = ('if [ "$2" = "repos/Frontegg/agen-scan/git/refs" ]; then exit 0; fi\n'
+              'case "$2" in *matching-refs*) exit 1;; esac\n')
+        code, out = self.run_step("Claim the version", {"gh": gh},
+                                  {"VERSION": "1.0.0", "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": "Frontegg/agen-scan"})
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("latest", out)
 
     def run_claim(self, create_exit, owner, tags=("v0.9.0", "v1.0.0")):
         refs = "\\n".join(f"refs/tags/{t}" for t in tags)
