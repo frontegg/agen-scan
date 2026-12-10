@@ -173,13 +173,13 @@ class WorkflowTests(unittest.TestCase):
             code = subprocess.run(["bash", "-e", "-c", script], env=full, capture_output=True).returncode
             return code, dict(l.split("=", 1) for l in out.read_text().splitlines())
 
-    def run_guard(self, hub, ghcr):
+    def run_guard(self, hub, ghcr, rerun="true"):
         """hub/ghcr: (exit, output) of `docker buildx imagetools inspect` per registry."""
         fake = (f'case "$4" in docker.io*) echo \'{hub[1]}\'; exit {hub[0]};; '
                 f'*) echo \'{ghcr[1]}\'; exit {ghcr[0]};; esac\n')
         return self.run_step("never overwrite", {"docker": fake},
                              {"VERSION": "1.0.0", "DOCKERHUB": "docker.io/frontegg/agen-scan",
-                              "GHCR": "ghcr.io/frontegg/agen-scan"})
+                              "GHCR": "ghcr.io/frontegg/agen-scan", "RERUN": rerun})
 
     def test_publish_once_guard(self):
         miss = (1, "ERROR: not found")
@@ -190,6 +190,9 @@ class WorkflowTests(unittest.TestCase):
         # the push stopped after Docker Hub: complete ghcr from Docker Hub
         self.assertEqual(self.run_guard(d, miss), (0, {"done": "true", "digest": "sha256:aa", "source": hub}))
         self.assertEqual(self.run_guard(miss, d)[1]["source"], "ghcr.io/frontegg/agen-scan")
+        # this run made the tag (the old tag was deleted): an image there is another commit's, never reused
+        self.assertNotEqual(self.run_guard(d, miss, rerun="false")[0], 0)
+        self.assertEqual(self.run_guard(miss, miss, rerun="false"), (0, {"done": "false"}))
         self.assertNotEqual(self.run_guard(d, (0, '"sha256:bb"'))[0], 0)                     # two digests
         self.assertNotEqual(self.run_guard((1, "toomanyrequests: rate limit"), miss)[0], 0)  # unknown error
 
@@ -222,11 +225,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_claim(self):
         yes = {"release": "true", "latest": "true"}
-        self.assertEqual(self.run_claim(0, "x"), (0, yes))                        # this run made the tag
-        self.assertEqual(self.run_claim(1, SHA), (0, yes))                        # re-run of the claimant
+        self.assertEqual(self.run_claim(0, "x"), (0, {**yes, "rerun": "false"}))  # this run made the tag
+        self.assertEqual(self.run_claim(1, SHA), (0, {**yes, "rerun": "true"}))   # re-run of the claimant
         self.assertEqual(self.run_claim(1, "d" * 40), (0, {"release": "false"}))  # another commit has it
         newer = ("v1.0.0", "v1.0.10", "v1.0.9")
-        self.assertEqual(self.run_claim(1, SHA, newer), (0, {"release": "true", "latest": "false"}))
+        self.assertEqual(self.run_claim(1, SHA, newer), (0, {"release": "true", "rerun": "true", "latest": "false"}))
 
     def test_tags(self):
         sha = f"sha-{SHA[:12]}"

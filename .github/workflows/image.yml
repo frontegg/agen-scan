@@ -128,16 +128,19 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
+          rerun=false
           if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
             # The tag exists (or the call failed: then this read fails too and the run stops).
             owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
             if [ "$owner" != "$GITHUB_SHA" ]; then
-              echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only. If that commit has no $VERSION image (its push failed), re-run its workflow, or delete the tag v$VERSION and push again."
+              echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only. If that commit has no $VERSION image (its push failed), re-run its workflow, or bump __version__."
               echo "release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            rerun=true   # the tag is on this commit: a re-run of the run that made it
           fi
-          echo "release=true" >> "$GITHUB_OUTPUT"   # this run made the tag, or re-runs the run that made it
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "rerun=$rerun" >> "$GITHUB_OUTPUT"
           # latest only for the highest version tag: an older release (or its re-run) never moves latest back.
           set -o pipefail   # a failed tag-list read must stop the run, not drop latest
           top=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
@@ -178,8 +181,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # Never overwrite a version. Only the claimant's runs push <version>, so an image that is there came from an
-      # earlier run of this commit: skip the push and attest that digest again (a re-run after a failed attestation).
+      # Never overwrite a version. On a re-run of the claimant, an image that is there came from an earlier run of
+      # this commit: skip the push, complete its tags and attest that digest again. Otherwise an image there stops the run.
       - name: A version tag is published once (never overwrite)
         id: published
         if: steps.claim.outputs.release == 'true'
@@ -187,6 +190,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           DOCKERHUB: ${{ steps.tags.outputs.dockerhub }}
           GHCR: ${{ steps.tags.outputs.ghcr }}
+          RERUN: ${{ steps.claim.outputs.rerun }}
         run: |
           # Only a clear "not found" means new. Any other error (network, login, rate limit) stops the run.
           found="" source=""
@@ -202,6 +206,10 @@ jobs:
           set -- $found
           if [ $# -eq 0 ]; then
             echo "done=false" >> "$GITHUB_OUTPUT"
+          elif [ "$RERUN" != true ]; then
+            # This run made the tag, so the image is from another commit (its tag was deleted). Never reuse it.
+            echo "$VERSION is in a registry already, from another commit. Bump __version__." >&2
+            exit 1
           elif [ $# -eq 1 ] || [ "$1" = "$2" ]; then
             # One registry only: the push stopped between the registries. Copy that digest to the other one.
             echo "$VERSION is pushed already ($source): complete the tags and attest $1 again" >&2
