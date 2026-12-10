@@ -181,6 +181,10 @@ class WorkflowTests(unittest.TestCase):
                 return 'echo "ERROR: not found"; exit 1'
             if state == "error":
                 return 'echo "ERROR: toomanyrequests: rate limit"; exit 1'
+            if state == "digest-error":  # the revision read works, the digest read fails
+                raw = '{"annotations":{"org.opencontainers.image.revision":"%s"}}' % SHA
+                return (f"if [ \"$5\" = --raw ]; then echo '{raw}'; exit 0; fi; "
+                        "echo 'ERROR: toomanyrequests'; exit 1")
             rev, digest = state
             raw = '{"annotations":{"org.opencontainers.image.revision":"%s"}}' % rev
             return f"if [ \"$5\" = --raw ]; then echo '{raw}'; else echo '\"{digest}\"'; fi; exit 0"
@@ -199,6 +203,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.run_guard(None, mine)[1]["source"], "ghcr.io/frontegg/agen-scan")
         self.assertNotEqual(self.run_guard(mine, (SHA, "sha256:bb"))[0], 0)                     # two digests
         self.assertNotEqual(self.run_guard("error", None)[0], 0)                                # unknown error
+        self.assertNotEqual(self.run_guard("digest-error", (SHA, "sha256:aa"))[0], 0)           # failed digest read
+        self.assertNotEqual(self.run_guard((SHA, "sha256:aa"), "digest-error")[0], 0)
         # another commit's image (its tag was deleted): rejected, also on every retry, since the image says so
         for _ in range(2):
             self.assertNotEqual(self.run_guard(other, None)[0], 0)

@@ -202,7 +202,13 @@ jobs:
                 echo "$image:$VERSION is from ${rev:-an unknown commit}, not $SHA. Bump __version__." >&2
                 exit 1
               fi
-              found="$found $(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+              # A failed digest read stops the run (no pipe: its exit code is the command's own).
+              digest=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}') \
+                || { echo "cannot read the digest of $image:$VERSION: $digest" >&2; exit 1; }
+              digest=${digest//\"/}
+              printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]+$' \
+                || { echo "bad digest for $image:$VERSION: $digest" >&2; exit 1; }
+              found="$found $digest"
               source="${source:-$image}"
             elif ! printf '%s' "$out" | grep -Eiq 'not found|manifest unknown'; then
               echo "cannot check $image:$VERSION: $out" >&2
