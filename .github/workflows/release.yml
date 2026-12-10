@@ -1,10 +1,7 @@
 name: release
 
 # Runs only from main: gh workflow run release.yml --ref main -f sha=<commit> -f draft=v1.0.0 -f index=... -f stage=...
-# Every environment (testpypi, pypi, ghcr) allows only main. A PyPI run uploads one wheel.
-# stage=image (index=ghcr) builds the container from the draft wheels and pushes the same image to
-# docker.io/frontegg/agen-scan and ghcr.io: a sha on main gets <version> and latest, the head of the
-# approved release PR gets <version>-rc.<sha>. Docker Hub uses the org secrets DOCKER_HUB_ACTION_*.
+# Both environments (testpypi, pypi) allow only main. One run uploads one wheel.
 # The verify job accepts a sha on main, or the head of an open PR into main that a person (not a bot, not the
 # PR author) approved at that commit, with no open request for changes (the release PR before its merge).
 # Any other sha fails.
@@ -20,15 +17,15 @@ on:
         required: true
         type: string
       index:
-        description: Where to publish (ghcr = the container image, with stage image)
+        description: Where to publish
         required: true
         type: choice
-        options: [testpypi, pypi, ghcr]
+        options: [testpypi, pypi]
       stage:
-        description: Which wheel to publish, or image for the container
+        description: Which wheel to publish
         required: true
         type: choice
-        options: [model, core, image]
+        options: [model, core]
 
 permissions: {}
 
@@ -85,7 +82,7 @@ jobs:
   publish:
     needs: verify
     # The environments allow only main too; this guard keeps a run from another ref out of them.
-    if: github.ref == 'refs/heads/main' && inputs.stage != 'image'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: ${{ inputs.index }}
     permissions:
@@ -111,100 +108,3 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: release/dist
-
-  image:
-    needs: verify
-    # The ghcr environment allows only main too; this guard keeps a run from another ref out of it.
-    if: github.ref == 'refs/heads/main' && inputs.stage == 'image'
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.index }}
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Check the sha input
-        env:
-          SHA: ${{ inputs.sha }}
-        run: |
-          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
-            echo "sha must be 40 lowercase hex characters" >&2
-            exit 1
-          fi
-      # The Dockerfile and the numpy pin come from the checked sha (verify accepted it).
-      # fetch-depth 0 also fetches origin/main, for the tag choice below; the token is not kept.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release-wheel
-          path: release
-      - name: Check the SHA-256 again and put the wheels in dist-local
-        id: wheels
-        run: |
-          (cd release && sha256sum --check --strict SHA256SUMS)
-          rm -rf dist-local && mkdir dist-local
-          cp release/dist/*.whl dist-local/
-          core=$(cd dist-local && ls agenscan-*.whl)
-          test "$(printf '%s\n' "$core" | wc -l)" = 1
-          if ls dist-local/agenscan_model-*.whl >/dev/null 2>&1; then extra=model; else extra=; fi
-          echo "core=$core" >> "$GITHUB_OUTPUT"
-          echo "extra=$extra" >> "$GITHUB_OUTPUT"
-      - name: Choose the tags
-        id: tags
-        env:
-          SHA: ${{ inputs.sha }}
-        run: |
-          version=$(cat release/VERSION)
-          printf '%s' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $version" >&2; exit 1; }
-          dockerhub="docker.io/frontegg/agen-scan"
-          ghcr="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          if git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
-            suffixes="$version latest"
-          else
-            suffixes="$version-rc.${SHA:0:12}"
-          fi
-          tags=""
-          for image in "$dockerhub" "$ghcr"; do
-            for s in $suffixes; do tags="${tags:+$tags,}$image:$s"; done
-          done
-          echo "dockerhub=$dockerhub" >> "$GITHUB_OUTPUT"
-          echo "ghcr=$ghcr" >> "$GITHUB_OUTPUT"
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          username: ${{ secrets.DOCKER_HUB_ACTION_USER }}
-          password: ${{ secrets.DOCKER_HUB_ACTION_PASSWORD }}
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        id: build
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.tags.outputs.tags }}
-          build-args: |
-            EXTRA=${{ steps.wheels.outputs.extra }}
-            CORE_SPEC=/app/dist-local/${{ steps.wheels.outputs.core }}
-            PIP_NO_INDEX=1
-            PIP_FIND_LINKS=/app/dist-local
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.tags.outputs.dockerhub }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.tags.outputs.ghcr }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
