@@ -178,13 +178,13 @@ class WorkflowTests(unittest.TestCase):
         """hub/ghcr: None (not found), "error", or (revision, digest) of the <version> image in that registry."""
         def branch(state):
             if state is None:
-                return 'echo "ERROR: not found"; exit 1'
+                return 'echo "ERROR: not found" >&2; exit 1'
             if state == "error":
-                return 'echo "ERROR: toomanyrequests: rate limit"; exit 1'
+                return 'echo "ERROR: toomanyrequests: rate limit" >&2; exit 1'
             if state == "digest-error":  # the revision read works, the digest read fails
                 raw = '{"annotations":{"org.opencontainers.image.revision":"%s"}}' % SHA
                 return (f"if [ \"$5\" = --raw ]; then echo '{raw}'; exit 0; fi; "
-                        "echo 'ERROR: toomanyrequests'; exit 1")
+                        "echo 'ERROR: toomanyrequests' >&2; exit 1")  # real docker writes errors to stderr
             rev, digest = state
             raw = '{"annotations":{"org.opencontainers.image.revision":"%s"}}' % rev
             return f"if [ \"$5\" = --raw ]; then echo '{raw}'; else echo '\"{digest}\"'; fi; exit 0"
