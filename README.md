@@ -114,16 +114,17 @@ You can give more than one input to one scan.
 ### Docker (recommended)
 
 The release image holds Python, numpy, the local model and the code. It is on
-the GitHub Container Registry from the 1.0.0 release. Put the export in
-`./input`, then scan with no network:
+Docker Hub (`frontegg/agen-scan`) from the 1.0.0 release. The same image is on
+`ghcr.io/frontegg/agen-scan`. Put the export in `./input`, then scan with no
+network:
 
 ```sh
-docker pull ghcr.io/frontegg/agen-scan:1.0.0
+docker pull frontegg/agen-scan:1.0.0
 mkdir -p input report
 docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   -v "$PWD/input:/input:ro" -v "$PWD/report:/report" \
-  ghcr.io/frontegg/agen-scan:1.0.0 scan --claude-export /input/export.zip --out /report
+  frontegg/agen-scan:1.0.0 scan --claude-export /input/export.zip --out /report
 ```
 
 Open `report/report.html`. `--network none` gives the container no network at
@@ -132,7 +133,7 @@ all. The image prints its version and model pin with `--version`.
 Check where the image came from (GitHub CLI):
 
 ```sh
-gh attestation verify oci://ghcr.io/frontegg/agen-scan:1.0.0 --repo frontegg/agen-scan
+gh attestation verify oci://docker.io/frontegg/agen-scan:1.0.0 --repo frontegg/agen-scan
 ```
 
 ### From a clone (Python)

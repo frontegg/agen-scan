@@ -264,27 +264,62 @@ class WorkflowTextTests(unittest.TestCase):
         check = one("sha256sum --check --strict SHA256SUMS")
         tags = one("merge-base --is-ancestor")
         build = one("docker/build-push-action@")
-        attest = one("actions/attest-build-provenance@")
+        attests = [i for i, s in enumerate(steps) if "actions/attest-build-provenance@" in s]
+        self.assertEqual(len(attests), 2)                         # one per registry, same digest
         self.assertLess(dl, check)
         self.assertLess(check, build)
         self.assertLess(tags, build)
-        self.assertLess(build, attest)
+        self.assertLess(build, min(attests))
+        subjects = sorted(steps[i].split("subject-name: ")[1].split("\n")[0] for i in attests)
+        self.assertEqual(subjects, ["${{ steps.tags.outputs.dockerhub }}", "${{ steps.tags.outputs.ghcr }}"])
+        self.assertIn("docker.io/frontegg/agen-scan", steps[tags])
+        self.assertIn("ghcr.io/", steps[tags])
         self.assertIn("SHA: ${{ inputs.sha }}", steps[tags])
         self.assertNotIn("${{ inputs.sha }}", steps[tags].split("run:")[1])
-        self.assertIn(":latest", steps[tags])                     # latest only for a sha on main
-        self.assertIn("-rc.", steps[tags])                        # a release PR head gets an rc tag
+        self.assertEqual(self.run_tags(steps[tags], on_main=True), {
+            "dockerhub": "docker.io/frontegg/agen-scan", "ghcr": "ghcr.io/frontegg/agen-scan",
+            "tags": "docker.io/frontegg/agen-scan:1.0.0,docker.io/frontegg/agen-scan:latest,"
+                    "ghcr.io/frontegg/agen-scan:1.0.0,ghcr.io/frontegg/agen-scan:latest"})
+        self.assertEqual(self.run_tags(steps[tags], on_main=False)["tags"],
+                         f"docker.io/frontegg/agen-scan:1.0.0-rc.{SHA[:12]},ghcr.io/frontegg/agen-scan:1.0.0-rc.{SHA[:12]}")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_tags(steps[tags], on_main=True, version="1.0.0;x")
         b = steps[build]
         self.assertIn("platforms: linux/amd64,linux/arm64", b)
         self.assertIn("push: true", b)
         self.assertIn("PIP_NO_INDEX=1", b)
         self.assertIn("PIP_FIND_LINKS=/app/dist-local", b)
         self.assertIn("CORE_SPEC=", b)
-        self.assertIn("subject-digest: ${{ steps.build.outputs.digest }}", steps[attest])
-        self.assertIn("push-to-registry: true", steps[attest])
-        login = one("docker/login-action@")
-        self.assertIn("registry: ghcr.io", steps[login])
-        self.assertIn("password: ${{ github.token }}", steps[login])
-        self.assertLess(login, build)
+        for i in attests:
+            self.assertIn("subject-digest: ${{ steps.build.outputs.digest }}", steps[i])
+            self.assertIn("push-to-registry: true", steps[i])
+        logins = [i for i, s in enumerate(steps) if "docker/login-action@" in s]
+        self.assertEqual(len(logins), 2)
+        by_registry = {("ghcr" if "registry: ghcr.io" in steps[i] else "hub"): steps[i] for i in logins}
+        self.assertEqual(sorted(by_registry), ["ghcr", "hub"])
+        self.assertIn("password: ${{ github.token }}", by_registry["ghcr"])
+        self.assertIn("username: ${{ secrets.DOCKER_HUB_ACTION_USER }}", by_registry["hub"])
+        self.assertIn("password: ${{ secrets.DOCKER_HUB_ACTION_PASSWORD }}", by_registry["hub"])
+        self.assertNotIn("registry:", by_registry["hub"])          # Docker Hub is the default registry
+        self.assertLess(max(logins), build)
+
+    def run_tags(self, step, on_main, version="1.0.0"):
+        """Run the tag step in bash with a fake git; return its GITHUB_OUTPUT as a dict."""
+        script = "\n".join(l[10:] for l in step.split("run: |\n", 1)[1].splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "release").mkdir()
+            (tmp / "release" / "VERSION").write_text(version + "\n")
+            (tmp / "bin").mkdir()
+            fake = tmp / "bin" / "git"
+            fake.write_text(f"#!/bin/sh\nexit {0 if on_main else 1}\n")
+            fake.chmod(0o755)
+            out = tmp / "out"
+            out.write_text("")
+            env = {"PATH": f"{tmp / 'bin'}:/usr/bin:/bin", "SHA": SHA, "GITHUB_OUTPUT": str(out),
+                   "GITHUB_REPOSITORY": "Frontegg/agen-scan"}
+            subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=env, check=True, capture_output=True)
+            return dict(line.split("=", 1) for line in out.read_text().splitlines())
 
     def test_verify_checkout_has_no_credentials(self):
         steps = step_blocks(job_blocks()["verify"])
@@ -323,7 +358,9 @@ class WorkflowTextTests(unittest.TestCase):
         # the third: the registry login of the image job (packages: write)
         self.assertEqual(text.count("github.token"), 3)
         self.assertEqual(sum("github.token" in s for s in step_blocks(job_blocks()["image"])), 1)
-        self.assertEqual(text.count("secrets."), 0)
+        # the only secrets: the org Docker Hub login, in the image job, in one step
+        self.assertEqual(text.count("secrets."), 2)
+        self.assertEqual(sum("secrets." in s for s in step_blocks(job_blocks()["image"])), 1)
 
     def test_verify_never_installs_wheels(self):
         verify = job_blocks()["verify"]
