@@ -132,6 +132,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("if: steps.published.outputs.done != 'true'", st[build])
         self.assertIn("push: true", st[build])
         self.assertIn("platforms: linux/amd64,linux/arm64", st[build])
+        self.assertIn("annotations: index:org.opencontainers.image.revision=${{ github.sha }}", st[build])
         attests = [i for i, s in enumerate(st) if "actions/attest-build-provenance@" in s]
         self.assertEqual(len(attests), 2)
         self.assertGreater(min(attests), build)
@@ -173,28 +174,36 @@ class WorkflowTests(unittest.TestCase):
             code = subprocess.run(["bash", "-e", "-c", script], env=full, capture_output=True).returncode
             return code, dict(l.split("=", 1) for l in out.read_text().splitlines())
 
-    def run_guard(self, hub, ghcr, rerun="true"):
-        """hub/ghcr: (exit, output) of `docker buildx imagetools inspect` per registry."""
-        fake = (f'case "$4" in docker.io*) echo \'{hub[1]}\'; exit {hub[0]};; '
-                f'*) echo \'{ghcr[1]}\'; exit {ghcr[0]};; esac\n')
+    def run_guard(self, hub, ghcr):
+        """hub/ghcr: None (not found), "error", or (revision, digest) of the <version> image in that registry."""
+        def branch(state):
+            if state is None:
+                return 'echo "ERROR: not found"; exit 1'
+            if state == "error":
+                return 'echo "ERROR: toomanyrequests: rate limit"; exit 1'
+            rev, digest = state
+            raw = '{"annotations":{"org.opencontainers.image.revision":"%s"}}' % rev
+            return f"if [ \"$5\" = --raw ]; then echo '{raw}'; else echo '\"{digest}\"'; fi; exit 0"
+        fake = f'case "$4" in docker.io*) {branch(hub)};; *) {branch(ghcr)};; esac\n'
         return self.run_step("never overwrite", {"docker": fake},
-                             {"VERSION": "1.0.0", "DOCKERHUB": "docker.io/frontegg/agen-scan",
-                              "GHCR": "ghcr.io/frontegg/agen-scan", "RERUN": rerun})
+                             {"VERSION": "1.0.0", "SHA": SHA, "DOCKERHUB": "docker.io/frontegg/agen-scan",
+                              "GHCR": "ghcr.io/frontegg/agen-scan"})
 
     def test_publish_once_guard(self):
-        miss = (1, "ERROR: not found")
-        self.assertEqual(self.run_guard(miss, miss), (0, {"done": "false"}))                 # new: push
-        d = (0, '"sha256:aa"')
         hub = "docker.io/frontegg/agen-scan"
-        self.assertEqual(self.run_guard(d, d), (0, {"done": "true", "digest": "sha256:aa", "source": hub}))
-        # the push stopped after Docker Hub: complete ghcr from Docker Hub
-        self.assertEqual(self.run_guard(d, miss), (0, {"done": "true", "digest": "sha256:aa", "source": hub}))
-        self.assertEqual(self.run_guard(miss, d)[1]["source"], "ghcr.io/frontegg/agen-scan")
-        # this run made the tag (the old tag was deleted): an image there is another commit's, never reused
-        self.assertNotEqual(self.run_guard(d, miss, rerun="false")[0], 0)
-        self.assertEqual(self.run_guard(miss, miss, rerun="false"), (0, {"done": "false"}))
-        self.assertNotEqual(self.run_guard(d, (0, '"sha256:bb"'))[0], 0)                     # two digests
-        self.assertNotEqual(self.run_guard((1, "toomanyrequests: rate limit"), miss)[0], 0)  # unknown error
+        mine, other = (SHA, "sha256:aa"), ("d" * 40, "sha256:aa")
+        self.assertEqual(self.run_guard(None, None), (0, {"done": "false"}))                    # new: push
+        done = (0, {"done": "true", "digest": "sha256:aa", "source": hub})
+        self.assertEqual(self.run_guard(mine, mine), done)                                      # re-run: attest again
+        self.assertEqual(self.run_guard(mine, None), done)                                      # stopped after Docker Hub
+        self.assertEqual(self.run_guard(None, mine)[1]["source"], "ghcr.io/frontegg/agen-scan")
+        self.assertNotEqual(self.run_guard(mine, (SHA, "sha256:bb"))[0], 0)                     # two digests
+        self.assertNotEqual(self.run_guard("error", None)[0], 0)                                # unknown error
+        # another commit's image (its tag was deleted): rejected, also on every retry, since the image says so
+        for _ in range(2):
+            self.assertNotEqual(self.run_guard(other, None)[0], 0)
+            self.assertNotEqual(self.run_guard(None, other)[0], 0)
+        self.assertNotEqual(self.run_guard(("", "sha256:aa"), None)[0], 0)                      # no revision
 
     def test_complete_the_tags(self):
         with tempfile.TemporaryDirectory() as log_dir:
@@ -225,11 +234,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_claim(self):
         yes = {"release": "true", "latest": "true"}
-        self.assertEqual(self.run_claim(0, "x"), (0, {**yes, "rerun": "false"}))  # this run made the tag
-        self.assertEqual(self.run_claim(1, SHA), (0, {**yes, "rerun": "true"}))   # re-run of the claimant
+        self.assertEqual(self.run_claim(0, "x"), (0, yes))                        # this run made the tag
+        self.assertEqual(self.run_claim(1, SHA), (0, yes))                        # re-run of the claimant
         self.assertEqual(self.run_claim(1, "d" * 40), (0, {"release": "false"}))  # another commit has it
         newer = ("v1.0.0", "v1.0.10", "v1.0.9")
-        self.assertEqual(self.run_claim(1, SHA, newer), (0, {"release": "true", "rerun": "true", "latest": "false"}))
+        self.assertEqual(self.run_claim(1, SHA, newer), (0, {"release": "true", "latest": "false"}))
 
     def test_tags(self):
         sha = f"sha-{SHA[:12]}"

@@ -128,7 +128,6 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
-          rerun=false
           if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
             # The tag exists (or the call failed: then this read fails too and the run stops).
             owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
@@ -137,10 +136,9 @@ jobs:
               echo "release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            rerun=true   # the tag is on this commit: a re-run of the run that made it
+            # the tag is on this commit: a re-run of the run that made it
           fi
           echo "release=true" >> "$GITHUB_OUTPUT"
-          echo "rerun=$rerun" >> "$GITHUB_OUTPUT"
           # latest only for the highest version tag: an older release (or its re-run) never moves latest back.
           set -o pipefail   # a failed tag-list read must stop the run, not drop latest
           top=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
@@ -181,8 +179,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # Never overwrite a version. On a re-run of the claimant, an image that is there came from an earlier run of
-      # this commit: skip the push, complete its tags and attest that digest again. Otherwise an image there stops the run.
+      # Never overwrite a version. An image that is there is reused only when it was built from this commit:
+      # skip the push, complete its tags and attest that digest again. Any other image there stops the run.
       - name: A version tag is published once (never overwrite)
         id: published
         if: steps.claim.outputs.release == 'true'
@@ -190,13 +188,21 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           DOCKERHUB: ${{ steps.tags.outputs.dockerhub }}
           GHCR: ${{ steps.tags.outputs.ghcr }}
-          RERUN: ${{ steps.claim.outputs.rerun }}
+          SHA: ${{ github.sha }}
         run: |
           # Only a clear "not found" means new. Any other error (network, login, rate limit) stops the run.
+          # Each image records the commit it was built from (index annotation org.opencontainers.image.revision).
+          # A <version> that is there is reused only when it is this commit's: a re-run after a push or an
+          # attestation failed. Another commit's image (its tag was deleted) always stops the run, on every retry.
           found="" source=""
           for image in "$DOCKERHUB" "$GHCR"; do
-            if out=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}' 2>&1); then
-              found="$found $(printf '%s' "$out" | tr -d '"')"
+            if out=$(docker buildx imagetools inspect "$image:$VERSION" --raw 2>&1); then
+              rev=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("annotations",{}).get("org.opencontainers.image.revision",""))')
+              if [ "$rev" != "$SHA" ]; then
+                echo "$image:$VERSION is from ${rev:-an unknown commit}, not $SHA. Bump __version__." >&2
+                exit 1
+              fi
+              found="$found $(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')"
               source="${source:-$image}"
             elif ! printf '%s' "$out" | grep -Eiq 'not found|manifest unknown'; then
               echo "cannot check $image:$VERSION: $out" >&2
@@ -206,12 +212,9 @@ jobs:
           set -- $found
           if [ $# -eq 0 ]; then
             echo "done=false" >> "$GITHUB_OUTPUT"
-          elif [ "$RERUN" != true ]; then
-            # This run made the tag, so the image is from another commit (its tag was deleted). Never reuse it.
-            echo "$VERSION is in a registry already, from another commit. Bump __version__." >&2
-            exit 1
           elif [ $# -eq 1 ] || [ "$1" = "$2" ]; then
-            # One registry only: the push stopped between the registries. Copy that digest to the other one.
+            # This commit's image. In one registry only: the push stopped between the registries; the next step
+            # copies that digest to the other one.
             echo "$VERSION is pushed already ($source): complete the tags and attest $1 again" >&2
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "digest=$1" >> "$GITHUB_OUTPUT"
@@ -241,6 +244,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
+          # The commit of this image, read back by the publish-once check on a re-run.
+          annotations: index:org.opencontainers.image.revision=${{ github.sha }}
           build-args: |
             EXTRA=${{ steps.wheels.outputs.extra }}
             CORE_SPEC=/app/dist-local/${{ steps.wheels.outputs.core }}
