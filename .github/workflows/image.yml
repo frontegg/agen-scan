@@ -128,31 +128,35 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
-          if gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
+            # The tag exists (or the call failed: then this read fails too and the run stops).
+            owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
+            if [ "$owner" != "$GITHUB_SHA" ]; then
+              echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only. If that commit has no $VERSION image (its push failed), re-run its workflow, or delete the tag v$VERSION and push again."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
-          # The tag exists (or the call failed: then this read fails too and the run stops).
-          owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
-          if [ "$owner" = "$GITHUB_SHA" ]; then
-            echo "release=true" >> "$GITHUB_OUTPUT"   # a re-run of the run that claimed it
-          else
-            echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"   # this run made the tag, or re-runs the run that made it
+          # latest only for the highest version tag: an older release (or its re-run) never moves latest back.
+          top=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
+                | sed 's#^refs/tags/v##' | { grep -E '^[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -n 1)
+          if [ "$top" = "$VERSION" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
       - name: Choose the tags
         id: tags
         env:
           SHA: ${{ github.sha }}
           VERSION: ${{ needs.build.outputs.version }}
           RELEASE: ${{ steps.claim.outputs.release }}
+          LATEST: ${{ steps.claim.outputs.latest }}
         run: |
           dockerhub="docker.io/frontegg/agen-scan"
           ghcr="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           suffixes="sha-${SHA:0:12}"
           if [ "$RELEASE" = true ]; then
             printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
-            suffixes="$suffixes $VERSION latest"
+            suffixes="$suffixes $VERSION"
+            if [ "$LATEST" = true ]; then suffixes="$suffixes latest"; fi
           fi
           tags=""
           for image in "$dockerhub" "$ghcr"; do
@@ -203,6 +207,17 @@ jobs:
             echo "$VERSION is in one registry only, or with two digests ($found). Fix it by hand." >&2
             exit 1
           fi
+      # A re-run after a push that stopped half way: every tag of this run must point at the pushed digest.
+      # imagetools create only adds or moves tags; <version> already has this digest, so it is never changed.
+      - name: Complete the tags of the pushed digest
+        if: steps.published.outputs.done == 'true'
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          DIGEST: ${{ steps.published.outputs.digest }}
+        run: |
+          for tag in $(printf '%s' "$TAGS" | tr ',' ' '); do
+            docker buildx imagetools create -t "$tag" "${tag%:*}@$DIGEST"
+          done
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
         if: steps.published.outputs.done != 'true'

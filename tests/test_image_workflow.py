@@ -37,6 +37,16 @@ def perms(block):
     return {m.group(1).strip()} if m.group(1).strip() else {l.strip() for l in m.group(2).splitlines()}
 
 
+def run_script(step):
+    """The `run: |` block of a step: its lines indented 10 spaces (a comment of the next step is not part of it)."""
+    lines = []
+    for line in step.split("run: |\n", 1)[1].splitlines():
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        lines.append(line[10:])
+    return "\n".join(lines)
+
+
 def one(stps, needle):
     found = [i for i, s in enumerate(stps) if needle in s]
     assert len(found) == 1, (needle, len(found))
@@ -130,23 +140,28 @@ class WorkflowTests(unittest.TestCase):
         for i in attests:  # a re-run that skipped the push attests the digest that is there
             self.assertIn("subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}", st[i])
         self.assertEqual(sum("git/refs" in x for x in st), 1)        # the claim is the only tag write
+        alias = one(st, "Complete the tags")
+        self.assertIn("if: steps.published.outputs.done == 'true'", st[alias])
+        self.assertIn("imagetools create", st[alias])
+        self.assertLess(guard, alias)
+        self.assertLess(alias, build)
 
-    def run_tags(self, release, version="1.0.0"):
+    def run_tags(self, release, version="1.0.0", latest="true"):
         st = steps(jobs()["publish"])
         step = st[one(st, "id: tags")]
-        script = "\n".join(l[10:] for l in step.split("run: |\n", 1)[1].splitlines())
+        script = run_script(step)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             out.write_text("")
-            env = {"PATH": "/usr/bin:/bin", "SHA": SHA, "VERSION": version, "RELEASE": release,
+            env = {"PATH": "/usr/bin:/bin", "SHA": SHA, "VERSION": version, "RELEASE": release, "LATEST": latest,
                    "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "Frontegg/agen-scan"}
-            subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env, check=True, capture_output=True)
             return dict(l.split("=", 1) for l in out.read_text().splitlines())
 
     def run_step(self, needle, fakes, env):
         st = steps(jobs()["publish"])
         step = st[one(st, needle)]
-        script = "\n".join(l[10:] for l in step.split("run: |\n", 1)[1].splitlines())
+        script = run_script(step)
         with tempfile.TemporaryDirectory() as tmp:
             bin_ = Path(tmp)
             for name, body in fakes.items():
@@ -155,7 +170,7 @@ class WorkflowTests(unittest.TestCase):
             out = bin_ / "out"
             out.write_text("")
             full = {"PATH": f"{bin_}:/usr/bin:/bin", "GITHUB_OUTPUT": str(out), **env}
-            code = subprocess.run(["bash", "-e", "-c", script], env=full, capture_output=True).returncode
+            code = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=full, capture_output=True).returncode
             return code, dict(l.split("=", 1) for l in out.read_text().splitlines())
 
     def run_guard(self, hub, ghcr):
@@ -175,16 +190,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotEqual(self.run_guard(d, (0, '"sha256:bb"'))[0], 0)                     # two digests
         self.assertNotEqual(self.run_guard((1, "toomanyrequests: rate limit"), miss)[0], 0)  # unknown error
 
-    def run_claim(self, create_exit, owner):
+    def run_claim(self, create_exit, owner, tags=("v0.9.0", "v1.0.0")):
+        refs = "\\n".join(f"refs/tags/{t}" for t in tags)
         gh = (f'if [ "$2" = "repos/Frontegg/agen-scan/git/refs" ]; then exit {create_exit}; fi\n'
+              f'case "$2" in *matching-refs*) printf "{refs}\\n"; exit 0;; esac\n'
               f'echo {owner}\n')
         return self.run_step("Claim the version", {"gh": gh},
                              {"VERSION": "1.0.0", "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": "Frontegg/agen-scan"})
 
     def test_claim(self):
-        self.assertEqual(self.run_claim(0, "x"), (0, {"release": "true"}))       # this run made the tag
-        self.assertEqual(self.run_claim(1, SHA), (0, {"release": "true"}))       # re-run of the claimant
+        yes = {"release": "true", "latest": "true"}
+        self.assertEqual(self.run_claim(0, "x"), (0, yes))                        # this run made the tag
+        self.assertEqual(self.run_claim(1, SHA), (0, yes))                        # re-run of the claimant
         self.assertEqual(self.run_claim(1, "d" * 40), (0, {"release": "false"}))  # another commit has it
+        newer = ("v1.0.0", "v1.0.10", "v1.0.9")
+        self.assertEqual(self.run_claim(1, SHA, newer), (0, {"release": "true", "latest": "false"}))
 
     def test_tags(self):
         sha = f"sha-{SHA[:12]}"
@@ -199,6 +219,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(got["ghcr"], "ghcr.io/frontegg/agen-scan")
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_tags("true", version="1.0.0;x")
+        self.assertNotIn(":latest", self.run_tags("true", latest="false")["tags"])  # an older version
 
 
 def git(repo, *args):
@@ -239,8 +260,16 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(got, {"version": "1.0.0", "model": "1.0.0", "release": "true"})
 
     def test_released_version_is_not_released_again(self):
+        repo = self.make("1.0.0", ("1.0.0", "a" * 64), tag="v1.0.0")
+        (repo / "later.txt").write_text("x")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "later")
+        self.assertEqual(self.plan(repo)["release"], "false")      # the tag is on an earlier commit
+
+    def test_own_claim_is_planned_again(self):
+        # "Re-run all jobs" after a failed push: the tag this commit made must not end the release
         got = self.plan(self.make("1.0.0", ("1.0.0", "a" * 64), tag="v1.0.0"))
-        self.assertEqual(got["release"], "false")
+        self.assertEqual(got["release"], "true")
 
     def test_core_only_final_version(self):
         got = self.plan(self.make("1.0.0", None))
