@@ -1,0 +1,270 @@
+name: image
+
+# The container image, published by pull request and push:
+# - A pull request builds it (linux/amd64 + linux/arm64) and scans the fixture export with --network none.
+#   It pushes nothing and uses no secret.
+# - A push to main publishes sha-<commit> to docker.io/frontegg/agen-scan and ghcr.io/frontegg/agen-scan.
+# - When __version__ is a new final version (no git tag v<version> yet), that push also publishes
+#   <version> and latest, once, after approval in the ghcr environment. The git tag v<version>, made before the
+#   push, claims the version: a later push, or one that waited at the same time, publishes sha-<commit> only.
+# The model weights are not in git: the model wheel comes from the GitHub release model-v<pin version>
+# and must match PINNED_MANIFEST (verify_release.py). The core wheel is built here from the commit.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      # fetch-depth 0 brings the tags: a released version has its tag v<version>.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Plan
+        id: plan
+        run: python .github/scripts/image_plan.py --repo . | tee -a "$GITHUB_OUTPUT"
+      - name: Get the pinned model wheel
+        if: steps.plan.outputs.model != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ steps.plan.outputs.model }}
+        run: gh release download "model-v$MODEL" -p "agenscan_model-$MODEL-py3-none-any.whl" -D wheels --repo "$GITHUB_REPOSITORY"
+      - name: Build the core wheel
+        run: |
+          python -m pip install "build==1.3.0"
+          python -m build --wheel -o wheels .
+      - name: Check the wheels
+        run: python .github/scripts/verify_release.py --repo . --wheels wheels --stage image --index ghcr --out out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-wheels
+          path: out
+          if-no-files-found: error
+      - name: Put the wheels in dist-local
+        id: wheels
+        run: |
+          rm -rf dist-local && mkdir dist-local && cp out/dist/*.whl dist-local/
+          echo "core=$(cd dist-local && ls agenscan-*.whl)" >> "$GITHUB_OUTPUT"
+          if ls dist-local/agenscan_model-*.whl >/dev/null 2>&1; then echo "extra=model" >> "$GITHUB_OUTPUT"; else echo "extra=" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: agen-scan:test
+          build-args: |
+            EXTRA=${{ steps.wheels.outputs.extra }}
+            CORE_SPEC=/app/dist-local/${{ steps.wheels.outputs.core }}
+            PIP_NO_INDEX=1
+            PIP_FIND_LINKS=/app/dist-local
+      - name: Scan the fixture export with no network
+        run: |
+          mkdir -p /tmp/agen-fx /tmp/agen-report && chmod 777 /tmp/agen-report
+          python -c 'from tests import fixtures as fx; fx.claude_export("/tmp/agen-fx")'
+          docker run --rm --network none agen-scan:test --version
+          docker run --rm --network none --read-only --cap-drop ALL \
+            -v /tmp/agen-fx:/input:ro -v /tmp/agen-report:/report \
+            agen-scan:test scan --claude-export /input/export.zip --out /report
+          test -s /tmp/agen-report/report.html
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            EXTRA=${{ steps.wheels.outputs.extra }}
+            CORE_SPEC=/app/dist-local/${{ steps.wheels.outputs.core }}
+            PIP_NO_INDEX=1
+            PIP_FIND_LINKS=/app/dist-local
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.build.outputs.release == 'true' && 'ghcr' || 'ghcr-sha' }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-wheels
+          path: release
+      - name: Check the SHA-256 again and put the wheels in dist-local
+        id: wheels
+        run: |
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          rm -rf dist-local && mkdir dist-local && cp release/dist/*.whl dist-local/
+          echo "core=$(cd dist-local && ls agenscan-*.whl)" >> "$GITHUB_OUTPUT"
+          if ls dist-local/agenscan_model-*.whl >/dev/null 2>&1; then echo "extra=model" >> "$GITHUB_OUTPUT"; else echo "extra=" >> "$GITHUB_OUTPUT"; fi
+      # The git tag v<version> is the claim on a version. Creating a ref is atomic: of two runs only one gets it.
+      # The build job planned release=true when there was no tag; a push that landed while a release waited
+      # for approval planned the same. Here, at run time, only the claimant publishes <version> and latest.
+      - name: Claim the version (git tag v<version>)
+        id: claim
+        if: needs.build.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
+            # The tag exists (or the call failed: then this read fails too and the run stops).
+            owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
+            if [ "$owner" != "$GITHUB_SHA" ]; then
+              echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only. If that commit has no $VERSION image (its push failed), re-run its workflow, or bump __version__."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # the tag is on this commit: a re-run of the run that made it
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          # latest only for the highest version tag: an older release (or its re-run) never moves latest back.
+          set -o pipefail   # a failed tag-list read must stop the run, not drop latest
+          top=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
+                | sed 's#^refs/tags/v##' | { grep -E '^[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -n 1)
+          [ -n "$top" ] || { echo "cannot read the version tags" >&2; exit 1; }   # v$VERSION exists, so never empty
+          if [ "$top" = "$VERSION" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Choose the tags
+        id: tags
+        env:
+          SHA: ${{ github.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          RELEASE: ${{ steps.claim.outputs.release }}
+          LATEST: ${{ steps.claim.outputs.latest }}
+        run: |
+          dockerhub="docker.io/frontegg/agen-scan"
+          ghcr="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          suffixes="sha-${SHA:0:12}"
+          if [ "$RELEASE" = true ]; then
+            printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
+            suffixes="$suffixes $VERSION"
+            if [ "$LATEST" = true ]; then suffixes="$suffixes latest"; fi
+          fi
+          tags=""
+          for image in "$dockerhub" "$ghcr"; do
+            for s in $suffixes; do tags="${tags:+$tags,}$image:$s"; done
+          done
+          echo "dockerhub=$dockerhub" >> "$GITHUB_OUTPUT"
+          echo "ghcr=$ghcr" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_HUB_ACTION_USER }}
+          password: ${{ secrets.DOCKER_HUB_ACTION_PASSWORD }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Never overwrite a version. An image that is there is reused only when it was built from this commit:
+      # skip the push, complete its tags and attest that digest again. Any other image there stops the run.
+      - name: A version tag is published once (never overwrite)
+        id: published
+        if: steps.claim.outputs.release == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          DOCKERHUB: ${{ steps.tags.outputs.dockerhub }}
+          GHCR: ${{ steps.tags.outputs.ghcr }}
+          SHA: ${{ github.sha }}
+        run: |
+          # Only a clear "not found" means new. Any other error (network, login, rate limit) stops the run.
+          # Each image records the commit it was built from (index annotation org.opencontainers.image.revision).
+          # A <version> that is there is reused only when it is this commit's: a re-run after a push or an
+          # attestation failed. Another commit's image (its tag was deleted) always stops the run, on every retry.
+          found="" source=""
+          for image in "$DOCKERHUB" "$GHCR"; do
+            if out=$(docker buildx imagetools inspect "$image:$VERSION" --raw 2>&1); then
+              rev=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("annotations",{}).get("org.opencontainers.image.revision",""))')
+              if [ "$rev" != "$SHA" ]; then
+                echo "$image:$VERSION is from ${rev:-an unknown commit}, not $SHA. Bump __version__." >&2
+                exit 1
+              fi
+              # A failed digest read stops the run (no pipe: its exit code is the command's own).
+              digest=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}') \
+                || { echo "cannot read the digest of $image:$VERSION: $digest" >&2; exit 1; }
+              digest=${digest//\"/}
+              printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]+$' \
+                || { echo "bad digest for $image:$VERSION: $digest" >&2; exit 1; }
+              found="$found $digest"
+              source="${source:-$image}"
+            elif ! printf '%s' "$out" | grep -Eiq 'not found|manifest unknown'; then
+              echo "cannot check $image:$VERSION: $out" >&2
+              exit 1
+            fi
+          done
+          set -- $found
+          if [ $# -eq 0 ]; then
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          elif [ $# -eq 1 ] || [ "$1" = "$2" ]; then
+            # This commit's image. In one registry only: the push stopped between the registries; the next step
+            # copies that digest to the other one.
+            echo "$VERSION is pushed already ($source): complete the tags and attest $1 again" >&2
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$1" >> "$GITHUB_OUTPUT"
+            echo "source=$source" >> "$GITHUB_OUTPUT"
+          else
+            echo "$VERSION has two digests ($found). Fix it by hand." >&2
+            exit 1
+          fi
+      # A re-run after a push that stopped half way: every tag of this run must point at the pushed digest.
+      # imagetools create only adds or moves tags; <version> already has this digest, so it is never changed.
+      - name: Complete the tags of the pushed digest
+        if: steps.published.outputs.done == 'true'
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          DIGEST: ${{ steps.published.outputs.digest }}
+          SOURCE: ${{ steps.published.outputs.source }}
+        run: |
+          # From the registry that has it; to the other registry this copies the image with the same digest.
+          for tag in $(printf '%s' "$TAGS" | tr ',' ' '); do
+            docker buildx imagetools create -t "$tag" "$SOURCE@$DIGEST"
+          done
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        if: steps.published.outputs.done != 'true'
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          # The commit of this image, read back by the publish-once check on a re-run.
+          annotations: index:org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            EXTRA=${{ steps.wheels.outputs.extra }}
+            CORE_SPEC=/app/dist-local/${{ steps.wheels.outputs.core }}
+            PIP_NO_INDEX=1
+            PIP_FIND_LINKS=/app/dist-local
+      # Docker Hub: the attestation push needs the registry name index.docker.io (the login is stored under it).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: index.${{ steps.tags.outputs.dockerhub }}
+          subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.tags.outputs.ghcr }}
+          subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
+          push-to-registry: true

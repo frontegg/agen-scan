@@ -14,7 +14,7 @@ Nothing here is part of the installed wheel.
 ## Steps
 
 1. Make the venv: `python3 -m venv .venv && .venv/bin/pip install --require-hashes -r training/requirements.txt`.
-2. Get the data. Download the release asset `agenscan-synthetic-2026-12-04.tar.gz` (synthetic prompts and CUAD chunks)
+2. Get the data. Download the release asset `agenscan-synthetic-2026-12-04.tar.gz` (synthetic prompts and CUAD chunks) from the [training-data-2026-12-04](https://github.com/frontegg/agen-scan/releases/tag/training-data-2026-12-04) pre-release
    and unpack it into one folder `DATA`. SHA-256 of the asset:
    `43b61a32ec1d44f95498ea9d2d6eb18530ea3d0e8d4cae489c853d4ea094f556`.
    The data is not in git (push protection). `DATA` holds `gen/train/*.json`, `gen/test/*.json`, `data/cuad_train.json`, `data/cuad_test.json`.

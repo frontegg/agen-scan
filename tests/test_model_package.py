@@ -463,7 +463,8 @@ class PackageDataTests(unittest.TestCase):
         self.assertIn("setuptools>=77", data["build-system"]["requires"])
         self.assertEqual((folder / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         notice = (folder / "NOTICE").read_text()
-        self.assertIn("Copyright (c) 2024 Minish Lab", notice)
+        self.assertIn("Copyright (c) 2024 Thomas van Dongen", notice)
+        self.assertIn("potion-base-8M by Minish Lab", notice)
         self.assertIn("Permission is hereby granted, free of charge, to any person obtaining a copy", notice)
         self.assertIn('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND', notice)
 

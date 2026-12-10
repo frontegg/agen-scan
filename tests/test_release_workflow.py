@@ -653,6 +653,36 @@ class MainTests(unittest.TestCase):
         code, _ = self.run_main(fx, [fx.core_wheel()], "model")
         self.assertNotEqual(code, 0)                               # stage model needs the model wheel
 
+    def test_image_stage_writes_every_wheel_and_the_version(self):
+        fx = Fixture(self.tmp / "img")
+        self.mod.download_model_wheel = lambda *a: self.fail("the image stage never downloads")
+        code, out = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "image", ["--index", "ghcr"])
+        self.assertEqual(code, 0)
+        names = sorted(p.name for p in (out / "dist").iterdir())
+        self.assertEqual(names, ["agenscan-1.0.0-py3-none-any.whl", "agenscan_model-1.0.0-py3-none-any.whl"])
+        lines = (out / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(sorted(l.split("  ")[1] for l in lines), [f"dist/{n}" for n in names])
+        for line in lines:
+            digest, name = line.split("  ")
+            self.assertEqual(digest, sha256((out / name).read_bytes()))
+        self.assertEqual((out / "VERSION").read_text(), "1.0.0\n")
+        # a model release needs the model wheel in the draft
+        code, _ = self.run_main(fx, [fx.core_wheel()], "image", ["--index", "ghcr"])
+        self.assertNotEqual(code, 0)
+
+    def test_core_only_image_holds_the_core_wheel(self):
+        fx = Fixture(self.tmp / "img-core", with_model=False)
+        code, out = self.run_main(fx, [fx.core_wheel()], "image", ["--index", "ghcr"])
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan-1.0.0-py3-none-any.whl"])
+
+    def test_ghcr_and_image_go_together(self):
+        fx = Fixture(self.tmp / "pair")
+        both = [fx.core_wheel(), fx.model_wheel()]
+        self.assertNotEqual(self.run_main(fx, both, "image", ["--index", "pypi"])[0], 0)
+        self.assertNotEqual(self.run_main(fx, both, "core", ["--index", "ghcr"])[0], 0)
+        self.assertNotEqual(self.run_main(fx, both, "model", ["--index", "ghcr"])[0], 0)
+
     def test_core_hotfix_checks_the_published_model_wheel(self):
         fx = Fixture(self.tmp / "d")
         calls = []
