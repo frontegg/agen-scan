@@ -5,7 +5,8 @@ name: image
 #   It pushes nothing and uses no secret.
 # - A push to main publishes sha-<commit> to docker.io/frontegg/agen-scan and ghcr.io/frontegg/agen-scan.
 # - When __version__ is a new final version (no git tag v<version> yet), that push also publishes
-#   <version> and latest, once, after approval in the ghcr environment, and tags the commit v<version>.
+#   <version> and latest, once, after approval in the ghcr environment. The git tag v<version>, made before the
+#   push, claims the version: a later push, or one that waited at the same time, publishes sha-<commit> only.
 # The model weights are not in git: the model wheel comes from the GitHub release model-v<pin version>
 # and must match PINNED_MANIFEST (verify_release.py). The core wheel is built here from the commit.
 
@@ -96,10 +97,6 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: ${{ needs.build.outputs.release == 'true' && 'ghcr' || 'ghcr-sha' }}
-    # One publish at a time: the publish-once check and the v<version> tag stay in step.
-    concurrency:
-      group: image-publish
-      cancel-in-progress: false
     permissions:
       contents: write
       packages: write
@@ -120,12 +117,35 @@ jobs:
           rm -rf dist-local && mkdir dist-local && cp release/dist/*.whl dist-local/
           echo "core=$(cd dist-local && ls agenscan-*.whl)" >> "$GITHUB_OUTPUT"
           if ls dist-local/agenscan_model-*.whl >/dev/null 2>&1; then echo "extra=model" >> "$GITHUB_OUTPUT"; else echo "extra=" >> "$GITHUB_OUTPUT"; fi
+      # The git tag v<version> is the claim on a version. Creating a ref is atomic: of two runs only one gets it.
+      # The build job planned release=true when there was no tag; a push that landed while a release waited
+      # for approval planned the same. Here, at run time, only the claimant publishes <version> and latest.
+      - name: Claim the version (git tag v<version>)
+        id: claim
+        if: needs.build.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The tag exists (or the call failed: then this read fails too and the run stops).
+          owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
+          if [ "$owner" = "$GITHUB_SHA" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"   # a re-run of the run that claimed it
+          else
+            echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Choose the tags
         id: tags
         env:
           SHA: ${{ github.sha }}
           VERSION: ${{ needs.build.outputs.version }}
-          RELEASE: ${{ needs.build.outputs.release }}
+          RELEASE: ${{ steps.claim.outputs.release }}
         run: |
           dockerhub="docker.io/frontegg/agen-scan"
           ghcr="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
@@ -152,26 +172,40 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      # Never overwrite a version. Only the claimant's runs push <version>, so an image that is there came from an
+      # earlier run of this commit: skip the push and attest that digest again (a re-run after a failed attestation).
       - name: A version tag is published once (never overwrite)
-        if: needs.build.outputs.release == 'true'
+        id: published
+        if: steps.claim.outputs.release == 'true'
         env:
           VERSION: ${{ needs.build.outputs.version }}
           DOCKERHUB: ${{ steps.tags.outputs.dockerhub }}
           GHCR: ${{ steps.tags.outputs.ghcr }}
         run: |
           # Only a clear "not found" means new. Any other error (network, login, rate limit) stops the run.
+          found=""
           for image in "$DOCKERHUB" "$GHCR"; do
-            if out=$(docker buildx imagetools inspect "$image:$VERSION" 2>&1); then
-              echo "$image:$VERSION exists already. If an earlier run pushed it and stopped before the tag" >&2
-              echo "step, create the git tag v$VERSION on that commit; else bump __version__." >&2
-              exit 1
+            if out=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}' 2>&1); then
+              found="$found $(printf '%s' "$out" | tr -d '"')"
             elif ! printf '%s' "$out" | grep -Eiq 'not found|manifest unknown'; then
               echo "cannot check $image:$VERSION: $out" >&2
               exit 1
             fi
           done
+          set -- $found
+          if [ $# -eq 0 ]; then
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          elif [ $# -eq 2 ] && [ "$1" = "$2" ]; then
+            echo "$VERSION is pushed already: attest $1 again" >&2
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$1" >> "$GITHUB_OUTPUT"
+          else
+            echo "$VERSION is in one registry only, or with two digests ($found). Fix it by hand." >&2
+            exit 1
+          fi
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: build
+        if: steps.published.outputs.done != 'true'
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -182,21 +216,14 @@ jobs:
             CORE_SPEC=/app/dist-local/${{ steps.wheels.outputs.core }}
             PIP_NO_INDEX=1
             PIP_FIND_LINKS=/app/dist-local
-      # Right after the push: from here on the version counts as published, even if an attestation fails.
-      - name: Tag the commit v<version>
-        if: needs.build.outputs.release == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA"
       # Docker Hub: the attestation push needs the registry name index.docker.io (the login is stored under it).
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: index.${{ steps.tags.outputs.dockerhub }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.tags.outputs.ghcr }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
           push-to-registry: true

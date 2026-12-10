@@ -63,9 +63,9 @@ class WorkflowTests(unittest.TestCase):
         # a new version waits for approval in ghcr; a sha tag goes through ghcr-sha (main only, no reviewer)
         self.assertRegex(j["publish"], r"(?m)^    environment: \$\{\{ needs\.build\.outputs\.release == 'true' "
                                        r"&& 'ghcr' \|\| 'ghcr-sha' \}\}$")
-        # one publish at a time, never cancelled half way
-        self.assertRegex(j["publish"], r"(?m)^    concurrency:\n      group: image-publish\n"
-                                       r"      cancel-in-progress: false$")
+        # no queue: GitHub keeps one pending job per group and cancels the older one, so a sha image would be lost.
+        # The git tag claim keeps two releases apart.
+        self.assertNotIn("concurrency:", WORKFLOW.read_text())
 
     def test_actions_pinned_by_sha(self):
         for name, block in jobs().items():
@@ -108,11 +108,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("username: ${{ secrets.DOCKER_HUB_ACTION_USER }}", hub)
         self.assertIn("password: ${{ secrets.DOCKER_HUB_ACTION_PASSWORD }}", hub)
         self.assertEqual(WORKFLOW.read_text().count("secrets."), 2)
+        claim = one(st, "Claim the version")
         guard = one(st, "never overwrite")
         build = one(st, "docker/build-push-action@")
+        self.assertIn("if: needs.build.outputs.release == 'true'", st[claim])
+        self.assertIn("git/refs", st[claim])
+        self.assertLess(claim, one(st, "id: tags"))                  # the claim decides the tags
+        self.assertIn("RELEASE: ${{ steps.claim.outputs.release }}", st[one(st, "id: tags")])
         self.assertLess(max(logins), guard)
         self.assertLess(guard, build)
         self.assertLess(check, build)
+        self.assertIn("if: steps.claim.outputs.release == 'true'", st[guard])
+        self.assertIn("if: steps.published.outputs.done != 'true'", st[build])
         self.assertIn("push: true", st[build])
         self.assertIn("platforms: linux/amd64,linux/arm64", st[build])
         attests = [i for i, s in enumerate(st) if "actions/attest-build-provenance@" in s]
@@ -120,13 +127,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreater(min(attests), build)
         subjects = sorted(st[i].split("subject-name: ")[1].split("\n")[0] for i in attests)
         self.assertEqual(subjects, ["${{ steps.tags.outputs.ghcr }}", "index.${{ steps.tags.outputs.dockerhub }}"])
-        # the git tag comes right after the push, before anything else can fail
-        tag = one(st, "git/refs")
-        self.assertIn("if: needs.build.outputs.release == 'true'", st[tag])
-        self.assertEqual(tag, build + 1)
-        g = st[guard]
-        self.assertIn("not found|manifest unknown", g)                # only a clear miss counts as new
-        self.assertIn("cannot check", g)
+        for i in attests:  # a re-run that skipped the push attests the digest that is there
+            self.assertIn("subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}", st[i])
+        self.assertEqual(sum("git/refs" in x for x in st), 1)        # the claim is the only tag write
 
     def run_tags(self, release, version="1.0.0"):
         st = steps(jobs()["publish"])
@@ -140,23 +143,48 @@ class WorkflowTests(unittest.TestCase):
             subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
             return dict(l.split("=", 1) for l in out.read_text().splitlines())
 
-    def run_guard(self, inspect_exit, inspect_out):
+    def run_step(self, needle, fakes, env):
         st = steps(jobs()["publish"])
-        step = st[one(st, "never overwrite")]
+        step = st[one(st, needle)]
         script = "\n".join(l[10:] for l in step.split("run: |\n", 1)[1].splitlines())
         with tempfile.TemporaryDirectory() as tmp:
             bin_ = Path(tmp)
-            fake = bin_ / "docker"
-            fake.write_text(f"#!/bin/sh\necho '{inspect_out}'\nexit {inspect_exit}\n")
-            fake.chmod(0o755)
-            env = {"PATH": f"{bin_}:/usr/bin:/bin", "VERSION": "1.0.0",
-                   "DOCKERHUB": "docker.io/frontegg/agen-scan", "GHCR": "ghcr.io/frontegg/agen-scan"}
-            return subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True).returncode
+            for name, body in fakes.items():
+                (bin_ / name).write_text("#!/bin/sh\n" + body)
+                (bin_ / name).chmod(0o755)
+            out = bin_ / "out"
+            out.write_text("")
+            full = {"PATH": f"{bin_}:/usr/bin:/bin", "GITHUB_OUTPUT": str(out), **env}
+            code = subprocess.run(["bash", "-e", "-c", script], env=full, capture_output=True).returncode
+            return code, dict(l.split("=", 1) for l in out.read_text().splitlines())
+
+    def run_guard(self, hub, ghcr):
+        """hub/ghcr: (exit, output) of `docker buildx imagetools inspect` per registry."""
+        fake = (f'case "$4" in docker.io*) echo \'{hub[1]}\'; exit {hub[0]};; '
+                f'*) echo \'{ghcr[1]}\'; exit {ghcr[0]};; esac\n')
+        return self.run_step("never overwrite", {"docker": fake},
+                             {"VERSION": "1.0.0", "DOCKERHUB": "docker.io/frontegg/agen-scan",
+                              "GHCR": "ghcr.io/frontegg/agen-scan"})
 
     def test_publish_once_guard(self):
-        self.assertEqual(self.run_guard(1, "ERROR: docker.io/frontegg/agen-scan:1.0.0: not found"), 0)
-        self.assertNotEqual(self.run_guard(0, "Name: docker.io/frontegg/agen-scan:1.0.0"), 0)   # exists
-        self.assertNotEqual(self.run_guard(1, "ERROR: toomanyrequests: rate limit"), 0)         # unknown error
+        miss = (1, "ERROR: not found")
+        self.assertEqual(self.run_guard(miss, miss), (0, {"done": "false"}))                 # new: push
+        d = (0, '"sha256:aa"')
+        self.assertEqual(self.run_guard(d, d), (0, {"done": "true", "digest": "sha256:aa"}))  # re-run: attest again
+        self.assertNotEqual(self.run_guard(d, miss)[0], 0)                                   # one registry only
+        self.assertNotEqual(self.run_guard(d, (0, '"sha256:bb"'))[0], 0)                     # two digests
+        self.assertNotEqual(self.run_guard((1, "toomanyrequests: rate limit"), miss)[0], 0)  # unknown error
+
+    def run_claim(self, create_exit, owner):
+        gh = (f'if [ "$2" = "repos/Frontegg/agen-scan/git/refs" ]; then exit {create_exit}; fi\n'
+              f'echo {owner}\n')
+        return self.run_step("Claim the version", {"gh": gh},
+                             {"VERSION": "1.0.0", "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": "Frontegg/agen-scan"})
+
+    def test_claim(self):
+        self.assertEqual(self.run_claim(0, "x"), (0, {"release": "true"}))       # this run made the tag
+        self.assertEqual(self.run_claim(1, SHA), (0, {"release": "true"}))       # re-run of the claimant
+        self.assertEqual(self.run_claim(1, "d" * 40), (0, {"release": "false"}))  # another commit has it
 
     def test_tags(self):
         sha = f"sha-{SHA[:12]}"
