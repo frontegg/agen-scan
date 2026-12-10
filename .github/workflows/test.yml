@@ -95,3 +95,31 @@ jobs:
           python -m venv /tmp/clean
           /tmp/clean/bin/pip install dist/*.whl
           /tmp/clean/bin/agen-scan --version
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      # The release image installs numpy from this file with --require-hashes: check both platforms.
+      - name: numpy pin installs by hash (amd64, arm64)
+        run: |
+          for arch in amd64 arm64; do
+            base=$(sed -n 's/^FROM //p' Dockerfile)
+            docker run --rm --platform "linux/$arch" -v "$PWD/docker:/d:ro" "$base" \
+              pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes -r /d/numpy-requirements.txt
+          done
+      - name: Build the rules-only image
+        run: docker build -t agen-scan:ci .
+      - name: Scan the fixture export with no network
+        run: |
+          mkdir -p /tmp/agen-fx /tmp/agen-report && chmod 777 /tmp/agen-report
+          export_zip=$(python -c 'from tests import fixtures as fx; print(fx.claude_export("/tmp/agen-fx"))')
+          docker run --rm --network none --read-only --cap-drop ALL \
+            -v /tmp/agen-fx:/input:ro -v /tmp/agen-report:/report \
+            agen-scan:ci scan --claude-export "/input/$(basename "$export_zip")" --out /report
+          test -s /tmp/agen-report/report.html
+          docker run --rm --network none agen-scan:ci --version

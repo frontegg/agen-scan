@@ -167,14 +167,14 @@ def step_blocks(block):
 class WorkflowTextTests(unittest.TestCase):
     def test_jobs_needs_and_permissions(self):
         text = WORKFLOW.read_text()
-        for name in ("sha:", "draft:", "index:", "stage:", "testpypi", "model", "core"):
+        for name in ("sha:", "draft:", "index:", "stage:", "testpypi", "ghcr", "model", "core", "image"):
             self.assertIn(name, text)
         self.assertIn("workflow_dispatch:", text)
         self.assertNotRegex(text, r"(?m)^  (push|pull_request):")
         self.assertEqual(permission_lines(text.split("\njobs:\n", 1)[0], 0), {"{}"})
         jobs = job_blocks()
-        self.assertEqual(sorted(jobs), ["publish", "verify"])
-        verify, publish = jobs["verify"], jobs["publish"]
+        self.assertEqual(sorted(jobs), ["image", "publish", "verify"])
+        verify, publish, image = jobs["verify"], jobs["publish"], jobs["image"]
         self.assertEqual(permission_lines(verify, 4), {"contents: write", "pull-requests: read"})
         self.assertEqual(permission_lines(publish, 4), {"id-token: write"})
         self.assertNotIn("environment", verify)
@@ -183,7 +183,15 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertNotIn("pypi-publish", verify)
         self.assertNotIn("twine", verify)
         self.assertNotIn("gh release", publish)
-        self.assertRegex(publish, r"(?m)^    if: github\.ref == 'refs/heads/main'$")
+        self.assertRegex(publish, r"(?m)^    if: github\.ref == 'refs/heads/main' && inputs\.stage != 'image'$")
+        self.assertEqual(permission_lines(image, 4),
+                         {"contents: read", "packages: write", "id-token: write", "attestations: write"})
+        self.assertRegex(image, r"(?m)^    needs: verify$")
+        self.assertRegex(image, r"(?m)^    environment: \$\{\{ inputs\.index \}\}$")
+        self.assertRegex(image, r"(?m)^    if: github\.ref == 'refs/heads/main' && inputs\.stage == 'image'$")
+        self.assertNotIn("pypi-publish", image)
+        self.assertNotIn("gh release", image)
+        self.assertNotRegex(image, r"pip\s+(install|download)")
 
     def test_every_action_is_pinned_by_sha(self):
         for name, block in job_blocks().items():
@@ -240,6 +248,44 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertIn("if: ${{ inputs.index == 'pypi' }}", by_index["pypi"])
         self.assertNotIn("repository-url", by_index["pypi"])
 
+    def test_image_steps(self):
+        steps = step_blocks(job_blocks()["image"])
+        def one(needle):
+            found = [i for i, s in enumerate(steps) if needle in s]
+            self.assertEqual(len(found), 1, needle)
+            return found[0]
+        guard = one("40 lowercase hex")
+        co = one("actions/checkout@")
+        self.assertLess(guard, co)
+        self.assertIn("ref: ${{ inputs.sha }}", steps[co])
+        self.assertIn("persist-credentials: false", steps[co])
+        self.assertIn("fetch-depth: 0", steps[co])               # origin/main, for the tag choice
+        dl = one("actions/download-artifact@")
+        check = one("sha256sum --check --strict SHA256SUMS")
+        tags = one("merge-base --is-ancestor")
+        build = one("docker/build-push-action@")
+        attest = one("actions/attest-build-provenance@")
+        self.assertLess(dl, check)
+        self.assertLess(check, build)
+        self.assertLess(tags, build)
+        self.assertLess(build, attest)
+        self.assertIn("SHA: ${{ inputs.sha }}", steps[tags])
+        self.assertNotIn("${{ inputs.sha }}", steps[tags].split("run:")[1])
+        self.assertIn(":latest", steps[tags])                     # latest only for a sha on main
+        self.assertIn("-rc.", steps[tags])                        # a release PR head gets an rc tag
+        b = steps[build]
+        self.assertIn("platforms: linux/amd64,linux/arm64", b)
+        self.assertIn("push: true", b)
+        self.assertIn("PIP_NO_INDEX=1", b)
+        self.assertIn("PIP_FIND_LINKS=/app/dist-local", b)
+        self.assertIn("CORE_SPEC=", b)
+        self.assertIn("subject-digest: ${{ steps.build.outputs.digest }}", steps[attest])
+        self.assertIn("push-to-registry: true", steps[attest])
+        login = one("docker/login-action@")
+        self.assertIn("registry: ghcr.io", steps[login])
+        self.assertIn("password: ${{ github.token }}", steps[login])
+        self.assertLess(login, build)
+
     def test_verify_checkout_has_no_credentials(self):
         steps = step_blocks(job_blocks()["verify"])
         checks = [i for i, s in enumerate(steps) if "actions/checkout@" in s]
@@ -274,7 +320,9 @@ class WorkflowTextTests(unittest.TestCase):
         for step in steps:
             self.assertIn("GH_TOKEN: ${{ github.token }}", step)
         self.assertEqual(text.count("GH_TOKEN"), 2)
-        self.assertEqual(text.count("github.token"), 2)
+        # the third: the registry login of the image job (packages: write)
+        self.assertEqual(text.count("github.token"), 3)
+        self.assertEqual(sum("github.token" in s for s in step_blocks(job_blocks()["image"])), 1)
         self.assertEqual(text.count("secrets."), 0)
 
     def test_verify_never_installs_wheels(self):
@@ -652,6 +700,36 @@ class MainTests(unittest.TestCase):
         self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))
         code, _ = self.run_main(fx, [fx.core_wheel()], "model")
         self.assertNotEqual(code, 0)                               # stage model needs the model wheel
+
+    def test_image_stage_writes_every_wheel_and_the_version(self):
+        fx = Fixture(self.tmp / "img")
+        self.mod.download_model_wheel = lambda *a: self.fail("the image stage never downloads")
+        code, out = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "image", ["--index", "ghcr"])
+        self.assertEqual(code, 0)
+        names = sorted(p.name for p in (out / "dist").iterdir())
+        self.assertEqual(names, ["agenscan-1.0.0-py3-none-any.whl", "agenscan_model-1.0.0-py3-none-any.whl"])
+        lines = (out / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(sorted(l.split("  ")[1] for l in lines), [f"dist/{n}" for n in names])
+        for line in lines:
+            digest, name = line.split("  ")
+            self.assertEqual(digest, sha256((out / name).read_bytes()))
+        self.assertEqual((out / "VERSION").read_text(), "1.0.0\n")
+        # a model release needs the model wheel in the draft
+        code, _ = self.run_main(fx, [fx.core_wheel()], "image", ["--index", "ghcr"])
+        self.assertNotEqual(code, 0)
+
+    def test_core_only_image_holds_the_core_wheel(self):
+        fx = Fixture(self.tmp / "img-core", with_model=False)
+        code, out = self.run_main(fx, [fx.core_wheel()], "image", ["--index", "ghcr"])
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan-1.0.0-py3-none-any.whl"])
+
+    def test_ghcr_and_image_go_together(self):
+        fx = Fixture(self.tmp / "pair")
+        both = [fx.core_wheel(), fx.model_wheel()]
+        self.assertNotEqual(self.run_main(fx, both, "image", ["--index", "pypi"])[0], 0)
+        self.assertNotEqual(self.run_main(fx, both, "core", ["--index", "ghcr"])[0], 0)
+        self.assertNotEqual(self.run_main(fx, both, "model", ["--index", "ghcr"])[0], 0)
 
     def test_core_hotfix_checks_the_published_model_wheel(self):
         fx = Fixture(self.tmp / "d")

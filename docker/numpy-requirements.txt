@@ -1,0 +1,6 @@
+# numpy for the container image (python:3.13-alpine), installed with --require-hashes.
+# One hash per platform: numpy-2.5.5-cp313-cp313-musllinux_1_2_x86_64.whl and
+# numpy-2.5.5-cp313-cp313-musllinux_1_2_aarch64.whl. Same version as the Mac release tests.
+numpy==2.5.5 \
+    --hash=sha256:3cedc2980b45794a6a2cfee9c8c3a80f04517082cc1d387e4cc895506c481696 \
+    --hash=sha256:4302902ebf82d37f446664757be59db53587822c8b35f16368ca69fe66ec4315

@@ -4,4 +4,5 @@
 !README.md
 !LICENSE
 !dist-local
+!docker
 agenscan/**/__pycache__

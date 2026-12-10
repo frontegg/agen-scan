@@ -334,10 +334,16 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", default=".", type=Path, help="checkout of the release commit")
     ap.add_argument("--wheels", required=True, type=Path, help="directory with the draft release wheels")
-    ap.add_argument("--stage", required=True, choices=("model", "core"))
-    ap.add_argument("--index", default="pypi", choices=("pypi", "testpypi"))
-    ap.add_argument("--out", required=True, type=Path, help="gets dist/<wheel> and SHA256SUMS")
+    ap.add_argument("--stage", required=True, choices=("model", "core", "image"),
+                    help="image: every wheel of the draft, for the container image")
+    ap.add_argument("--index", default="pypi", choices=("pypi", "testpypi", "ghcr"))
+    ap.add_argument("--out", required=True, type=Path,
+                    help="gets dist/<wheel> (image: every wheel), SHA256SUMS and VERSION")
     args = ap.parse_args(argv)
+    if (args.stage == "image") != (args.index == "ghcr"):
+        print("verify failed:\n  - stage=image goes only with index=ghcr, and ghcr only with stage=image",
+              file=sys.stderr)
+        return 1
 
     consts = read_constants(args.repo)
     pinned = consts["PINNED_MANIFEST"]
@@ -362,8 +368,8 @@ def main(argv=None) -> int:
     if pinned is not None:
         if model:
             checked_model = model[0]
-        elif args.stage == "model":
-            problems.append("stage=model, but the draft has no model wheel")
+        elif args.stage in ("model", "image"):
+            problems.append(f"stage={args.stage}, but the draft has no model wheel")
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 try:
@@ -376,9 +382,14 @@ def main(argv=None) -> int:
                 checked_model = None
     if checked_model is not None:
         problems += [f"{checked_model.name}: {p}" for p in check_model_wheel(checked_model, args.repo, consts)]
-    staged = model if args.stage == "model" else core
-    if len(staged) != 1:
-        problems.append(f"the draft must hold exactly one {args.stage} wheel, found {[w.name for w in staged]}")
+    if args.stage == "image":
+        staged = core + model
+        if len(core) != 1:
+            problems.append(f"the draft must hold exactly one core wheel, found {[w.name for w in core]}")
+    else:
+        staged = model if args.stage == "model" else core
+        if len(staged) != 1:
+            problems.append(f"the draft must hold exactly one {args.stage} wheel, found {[w.name for w in staged]}")
     if problems:
         print("verify failed:", file=sys.stderr)
         for p in problems:
@@ -386,10 +397,13 @@ def main(argv=None) -> int:
         return 1
     dist = args.out / "dist"
     dist.mkdir(parents=True, exist_ok=True)
-    whl = staged[0]
-    shutil.copyfile(whl, dist / whl.name)
-    (args.out / "SHA256SUMS").write_text(f"{_sha256((dist / whl.name).read_bytes())}  dist/{whl.name}\n")
-    print(f"verify ok: {whl.name}")
+    sums = []
+    for whl in staged:
+        shutil.copyfile(whl, dist / whl.name)
+        sums.append(f"{_sha256((dist / whl.name).read_bytes())}  dist/{whl.name}\n")
+    (args.out / "SHA256SUMS").write_text("".join(sums))
+    (args.out / "VERSION").write_text(f"{consts['version']}\n")
+    print(f"verify ok: {', '.join(w.name for w in staged)}")
     return 0
 
 

@@ -85,9 +85,11 @@ flowchart LR
 
 ## Requirements
 
-- Python 3.11 or later. On a Mac, `/usr/bin/python3` is 3.9: install a newer
+- Docker (recommended): the image holds Python, numpy, the local model and the
+  code (see [Quick start](#quick-start)). Docker Desktop: allow 6 GB of memory
+  or more for a large export.
+- Or Python 3.11 or later, from a clone. On a Mac, `/usr/bin/python3` is 3.9: install a newer
   Python and set `AGEN_SCAN_PYTHON` to it (see [Upgrade from 0.1](#upgrade-from-01)).
-- No Docker. Docker is optional (see [Docker](#docker-optional)).
 - The rules need no Python package. They use the standard library only.
 - The local model (optional) needs numpy and the `agenscan-model` package: about
   300 MB on disk with numpy. It uses one CPU core, so the computer stays usable.
@@ -108,6 +110,32 @@ flowchart LR
 You can give more than one input to one scan.
 
 ## Quick start
+
+### Docker (recommended)
+
+The release image holds Python, numpy, the local model and the code. It is on
+the GitHub Container Registry from the 1.0.0 release. Put the export in
+`./input`, then scan with no network:
+
+```sh
+docker pull ghcr.io/frontegg/agen-scan:1.0.0
+mkdir -p input report
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" -v "$PWD/report:/report" \
+  ghcr.io/frontegg/agen-scan:1.0.0 scan --claude-export /input/export.zip --out /report
+```
+
+Open `report/report.html`. `--network none` gives the container no network at
+all. The image prints its version and model pin with `--version`.
+
+Check where the image came from (GitHub CLI):
+
+```sh
+gh attestation verify oci://ghcr.io/frontegg/agen-scan:1.0.0 --repo frontegg/agen-scan
+```
+
+### From a clone (Python)
 
 Install the `agen-scan` command from a clone and scan with the rules:
 
@@ -283,10 +311,11 @@ agen-scan scan --device-bundles ./input/bundles --out ./agen-scan-report
 
 A bundle holds prompt text. Keep it in a place only the admin can read.
 
-### Docker (optional)
+### Docker Compose from a clone
 
-The image holds Python and this code. Until 1.0.0 it runs the rules only. The
-`scan` service runs with `network_mode: none`.
+A local build holds Python and this code, and runs the rules only (the release
+image above adds the local model). The `scan` service runs with
+`network_mode: none`.
 
 ```sh
 export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)
