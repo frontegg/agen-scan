@@ -562,7 +562,10 @@ Each category in the report has a state (`summary.by_category` in `findings.json
 
 ### Check that the scan stays on this computer
 
-1. Install agen-scan (and the local model, if you use it). Get the export.
+1. Install agen-scan and the local model (see [Local model](#local-model)), or
+   use the image. Get the export. Without the model the default scan stops with
+   exit 2: install it before you disconnect, or add `--model off` in step 3 for
+   the rules only.
 2. Disconnect this computer from all networks (airplane mode, or remove the
    cable). Or add `--isolate` in step 3: the scan then runs with no network from
    the operating system (Linux and macOS).
