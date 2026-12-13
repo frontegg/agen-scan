@@ -451,12 +451,13 @@ jobs:
   agen-scan:
     runs-on: [self-hosted, linux]          # a runner you control: the input holds prompt text
     steps:
+      - name: Start with empty folders
+        run: rm -rf input report && mkdir -p input report   # never scan or upload an earlier run
       - name: Get the input
         run: ./get-input.sh input            # your own step: put the export in ./input/export
       - name: Scan with no network
         id: scan
         run: |
-          rm -rf report && mkdir -p input report   # a fresh report folder: never upload an earlier run
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
             -v "$PWD/input:/input:ro" -v "$PWD/report:/report" \
@@ -464,19 +465,18 @@ jobs:
             --pseudonymize-users --out /report
       - name: Fail on critical findings
         run: test "$(jq '[.findings[] | select(.severity == "critical")] | length' report/findings.json)" -eq 0
-      - name: Keep findings.json only
+      - name: Keep the counts only
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}   # only this run's report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        run: jq '{counts: (.findings | group_by(.severity) | map({(.[0].severity): length}) | add)}' report/findings.json > counts.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         with:
-          name: agen-scan-findings
-          path: report/findings.json
+          name: agen-scan-counts
+          path: counts.json
           retention-days: 7
 ```
 
-Upload `findings.json` only, and only when this run's scan succeeded. `rm -rf report` stops a self-hosted runner from uploading a report of an earlier run. Never upload the input or `forensic/`. Everyone
-with read access to the repository can download an artifact:
-`--pseudonymize-users` keeps user names and emails out of it (conversation IDs and hosts stay), and
-`retention-days: 7` deletes it soon. Pin each action by commit SHA, as above.
+The job uploads severity counts only, and only when this run's scan succeeded. Empty `input` and `report` folders at the start stop a self-hosted runner from scanning or uploading an earlier run. Everyone with read access to the repository can download an artifact, and `findings.json` keeps conversation IDs, hosts and connector names even with `--pseudonymize-users`. Keep the full report on the runner, or upload it only to storage that only the security team can read. Never upload the input or `forensic/`. Pin each action by commit SHA, as above.
 
 There is no option that fails the scan on a severity: gate on `findings.json`
 as above. The risk score is in `.risk.score` and `.risk.level`. The report does not open when

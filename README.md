@@ -169,9 +169,9 @@ organization.
 Then an Owner makes a Compliance Access Key in claude.ai, at **Organization settings > API >
 Create key** (with Centralized Management: admin.claude.com > API keys).
 
-- Give read access to the data the fetch reads: chats and their messages,
-  organizations and their users, and sessions (not with `--no-sessions`). It
-  does not need Activity Feed access. Without the user list, the report shows user IDs.
+- Give the key `read:compliance_user_data` (chats, sessions and the user list)
+  and `read:compliance_org_data` (organizations). It does not need
+  `read:compliance_activities` (Activity Feed). `--no-sessions` skips the session calls; the key stays the same. Without the user list, the report shows user IDs.
 - The API can cover several organizations under a parent. Do not also scan an
   export of an organization the key covers.
 - Use a Compliance Access Key from claude.ai. A Claude Console Admin API key
@@ -422,7 +422,7 @@ agen-scan scan --claude-export ./input/export --out ./report
 | `Permission denied` on `report` or `input/bundles` (Linux) | `sudo chown -R "$(id -u):$(id -g)" report input` |
 | `error: HTTP 401` or `HTTP 403` (`fetch-claude` exit 3) | Use a Compliance Access Key from claude.ai with read access to chats. Give the `request-id` to Anthropic support. |
 | Exit 137, or `error: out of memory …` | Give Docker 6 GB or more, or scan fewer inputs at a time |
-| `… The export format is not known` (exit 2) | Run `agen_scan_docker inspect /input/export` and attach its output (no values; redact names in its file names) to an issue. `inspect` reads a Claude export only. For ChatGPT, attach the error line and the `unzip -l` file names. |
+| `… The export format is not known` (exit 2) | Run `agen_scan_docker inspect /input/export` and attach its output to an issue, after you redact names and values. `inspect` reads a Claude export only. For ChatGPT, attach the error line and the `unzip -l` file names. |
 | `error: <class> in <module>. This is a bug: …` (exit 1) | Report it with that line and `--version`. |
 | `error: <event> from <module> was blocked during the scan.` (exit 4) | Report it with that line. `--model off` scans with the rules only. |
 

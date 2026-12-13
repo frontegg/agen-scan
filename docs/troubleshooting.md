@@ -57,7 +57,7 @@ Every exit code is in [reference.md](reference.md#exit-codes).
 | `<path>: not a folder and not a tar file` (exit 2) | `--device-bundles` got a file that is not a `.tar.gz` | Give the folder of bundles, for example `/input/bundles` |
 | `<path>: no device bundle found (expected *.tar.gz or a folder with manifest.json)` (exit 2) | The bundle folder is empty, or the copy failed | Copy the bundles again (see the README, Device collector step 2) |
 | `<path>: N bundles found, 0 records parsed: {…}` (exit 2) | No transcript line in the bundles could be read. `{…}` counts the unknown line types, no values. | Report it with that line and `agen-scan --version` |
-| `… The export format is not known.` or `… The export format is not known: {…}` (exit 2) | An export shape that the reader does not know. The `{…}` part lists the unknown keys and counts, no values. | Claude export: run `inspect` and attach its output to an issue. It has no values, but it shows the input file name and member file names: redact names before you post. Docker: `docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export`. `inspect` reads a Claude export only. ChatGPT export: attach the full error line and the top-level file names in the ZIP (`unzip -l <file>.zip`, names only). |
+| `… The export format is not known.` or `… The export format is not known: {…}` (exit 2) | An export shape that the reader does not know. The `{…}` part lists the unknown keys and counts, no values. | Claude export: run `inspect` and attach its output to an issue. It shows file names, key names and some values: reproduce with synthetic data if you can, or redact the whole output before you post. Docker: `docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export`. `inspect` reads a Claude export only. ChatGPT export: attach the full error line and the top-level file names in the ZIP (`unzip -l <file>.zip`, names only). |
 | Exit 2 with a usage message | A missing input, a path that does not exist, or a bad option | Read the message: it names the option. `agen-scan scan --help` lists them all. |
 | `error: out of memory while …` (exit 2) | The readers load the whole export | Use a computer with more RAM, or give Docker more memory |
 | `error: cannot write to the report folder …` | The folder is read-only or is a file | Use another `--out` folder |
@@ -102,6 +102,6 @@ Security problems go to private vulnerability reporting, not to an issue: see
 | Safe to share | Never share |
 |---|---|
 | `agen-scan --version`, exit codes, error lines | The export, the API dump folder, collector bundles |
-| `agen-scan inspect` output (no values; redact names in its file names) | `report/forensic/` (prompt text and unmasked secrets) |
+| `agen-scan inspect` output, after you redact names and values | `report/forensic/` (prompt text and unmasked secrets) |
 | The `model` block of `findings.json` | `AGEN_SCAN_DEBUG=1` output (it can hold prompt text) |
 | `findings.json` and `report.html` inside your security team (masks and keyed hashes, but user names and emails) | Any prompt text |
