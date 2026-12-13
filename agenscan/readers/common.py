@@ -38,9 +38,6 @@ def _tool_fields(block: dict, base: dict) -> dict:
     for key, source in (("connector", "integration_name"), ("server_url", "mcp_server_url")):
         if isinstance(block.get(source), str):
             fields[key] = block[source][:300]
-    tool_use_id = block.get("tool_use_id") or block.get("id")
-    if isinstance(tool_use_id, str) and tool_use_id:
-        fields["tool_use_id"] = tool_use_id[:200]
     if isinstance(block.get("start_timestamp"), str) and block["start_timestamp"]:
         fields["timestamp"] = block["start_timestamp"]
     call = block.get("input")

@@ -460,7 +460,7 @@ Every count is a link to the findings behind it, with plain anchors (no script):
 | A severity tile | That severity: its detectors, users and conversations |
 | A category or a month | Its detectors, users and conversations |
 | A user | The user's detectors and each conversation with a finding |
-| A connector | Its server, tools, users and the findings in its tool data |
+| A connector | Its server, calls, dates, users and tools |
 | A conversation ID | Every finding of that conversation: detector, date, place, tool, mask |
 | A detector | Each finding of that detector |
 

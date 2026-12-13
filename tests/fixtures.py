@@ -49,7 +49,7 @@ def claude_export(tmp, as_zip=True):
     return tmp
 
 
-def device_bundle(tmp, truncated=False, extra_codex=()):
+def device_bundle(tmp, truncated=False):
     name = "agen-scan-host1-dana-20261110T000000Z"
     cc = [
         {"type": "mode", "mode": "x", "sessionId": "s1"},
@@ -76,9 +76,9 @@ def device_bundle(tmp, truncated=False, extra_codex=()):
             "type": "message", "role": "user", "content": [{"type": "input_text", "text": f"use {GH_TOKEN}"}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "developer",
                                               "content": [{"type": "input_text", "text": "sys"}]}},
-        {"type": "response_item", "payload": {"type": "function_call", "name": "shell", "call_id": "k1",
+        {"type": "response_item", "payload": {"type": "function_call", "name": "shell",
                                               "arguments": "{\"cmd\":\"ls\"}"}},
-        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "k1", "output": "a b"}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "output": "a b"}},
         {"type": "event_msg", "payload": {"type": "task_complete"}},
     ]
     # An older or edited collector could leave a key in a URL path or in args. The reader cuts it.
@@ -92,7 +92,7 @@ def device_bundle(tmp, truncated=False, extra_codex=()):
                                      "days": 3 if truncated else 0,
                                      "mcp_inventory": "skipped: no python3" if truncated else "collected"}),
         "claude-code/projects/-Users-dana-repo/s1.jsonl": "\n".join(json.dumps(x) for x in cc) + "\nnot json\n",
-        "codex/sessions/2026/11/02/rollout-x.jsonl": "\n".join(json.dumps(x) for x in [*codex, *extra_codex]),
+        "codex/sessions/2026/11/02/rollout-x.jsonl": "\n".join(json.dumps(x) for x in codex),
         "mcp/claude-code.json": json.dumps(mcp),
         "claude-code/projects/-Users-dana-repo/._s1.jsonl": "\x00binary",
     }

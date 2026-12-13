@@ -22,8 +22,7 @@ from agenscan import classifier, report
 from agenscan.__main__ import main
 from agenscan.analyze import RULE_CATEGORIES, analyze, mcp_server_of, summarize
 from agenscan.remediation import CATEGORY_TITLES
-from agenscan import analyze as analyze_mod
-from agenscan.records import TOOL_CALL, TOOL_RESULT, USER, Record
+from agenscan.records import USER, Record
 from agenscan.rules import CATEGORIES
 from agenscan.analyze import Finding
 from agenscan.readers import claude_api_dump, claude_export, device_bundle
@@ -170,48 +169,14 @@ class ReportTest(Base):
         in_conv = [f for f in findings if (f["source"], f["conversation_id"]) == (first["source"], first["conversation_id"])]
         self.assertEqual(cv1.count("<tr>") - 1, len(in_conv))
         self.assertIn(html.escape(first["conversation_id"]), cv1)
-        # connector -> connector block with its tools, users and the findings of its own tool data
-        in_tools = [f for f in findings if f["connector"]]
-        self.assertTrue(in_tools)
-        self.assertLessEqual({f["connector"] for f in in_tools}, set(doc["connectors"]))
+        # connector -> connector block with its server, tools and users
         for i, (name, v) in enumerate(doc["connectors"].items(), 1):
             c = block(f"conn-{i}")
             for tool in v["tools"]:
                 self.assertIn(html.escape(tool), c)
-            mine = [f for f in in_tools if f["connector"] == name]
-            if mine:
-                self.assertEqual(len(re.findall(r'href="#cv-', c)),
-                                 len({(f["source"], f["conversation_id"]) for f in mine}))
-            else:
-                self.assertIn("No finding in its tool data.", c)
+            self.assertIn(f'{v["calls"]} calls', c)
         # every block leads back to its section
         self.assertIn('<p class="up"><a href="#conversations">', cv1)
-
-    def test_an_unnamed_tool_result_belongs_to_its_call(self):
-        # fixtures: a Claude Code result names only tool_use_id "t1"; its call is Bash with a connection string
-        doc = self.doc()
-        ssn = [f for f in doc["findings"] if f["rule_id"] == "us_ssn" and f["source"] == "claude_code"]
-        self.assertEqual([(f["tool_name"], f["connector"]) for f in ssn],
-                         [("Bash", analyze_mod.BUILT_IN_OF_SOURCE.get("claude_code", analyze_mod.BUILT_IN))])
-
-    def test_one_value_in_two_connectors_is_two_findings(self):
-        recs = [Record("claude_code", "u@x", "c1", TOOL_CALL, "{}", tool_name="mcp__github__get", tool_use_id="a"),
-                Record("claude_code", "u@x", "c1", TOOL_CALL, "{}", tool_name="mcp__jira__get", tool_use_id="b"),
-                Record("claude_code", "u@x", "c1", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_use_id="a"),
-                Record("claude_code", "u@x", "c1", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_use_id="b")]
-        doc = report.build(analyze(recs), {}, [])
-        self.assertEqual(sorted(f["connector"] for f in doc["findings"] if f["rule_id"] == "github_token"),
-                         ["github", "jira"])
-        page = report.to_html(doc)
-        for i, name in enumerate(doc["connectors"], 1):
-            self.assertNotIn("No finding in its tool data.", re.search(rf'id="conn-{i}">(.*?)</details>', page, re.S).group(1))
-
-    def test_a_connector_with_only_omitted_findings_says_so(self):
-        recs = [Record("claude_code", "u@x", "c1", TOOL_CALL, "{}", tool_name="mcp__github__get", tool_use_id="a"),
-                Record("claude_code", "u@x", "c1", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_use_id="a")]
-        page = report.to_html(report.build(analyze(recs), {}, [], max_findings=0))
-        self.assertIn("1 findings in its tool data are only in findings.json.", page)
-        self.assertNotIn("No finding in its tool data.", page)
 
     def test_a_drill_down_table_stops_at_rows(self):
         findings = [_finding(conversation_id="c1", value_hash=f"h{i}") for i in range(report.ROWS + 5)]
@@ -227,161 +192,6 @@ class ReportTest(Base):
                         report.to_html(report.build(result, {}, [])), re.S).group(1)
         self.assertIn("3 more users are in findings.json.", sev)
         self.assertIn("3 more conversations are in findings.json.", sev)
-
-    def test_codex_output_belongs_to_its_call(self):
-        records = [r for r in self.records() if r.source == "codex" and r.tool_use_id]
-        self.assertEqual([(r.role, r.tool_use_id) for r in records], [(TOOL_CALL, "k1"), (TOOL_RESULT, "k1")])
-        recs = [Record("codex", "u@x", "s", TOOL_CALL, "{}", tool_name="shell", tool_use_id="k1"),
-                Record("codex", "u@x", "s", TOOL_RESULT, f"out {fx.GH_TOKEN}", tool_use_id="k1")]
-        f = analyze(recs).findings[0]
-        self.assertEqual((f.tool_name, f.connector), ("shell", "Codex built-in tools"))
-
-    def test_a_named_result_takes_the_connector_of_its_call(self):
-        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search_tickets", connector="Jira",
-                       tool_use_id="x"),
-                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search_tickets",
-                       tool_use_id="x")]
-        f = analyze(recs).findings[0]
-        self.assertEqual(f.connector, "Jira")
-        page = report.to_html(report.build(analyze(recs), {}, []))
-        self.assertNotIn("No finding in its tool data.", page)
-
-    def test_codex_mcp_namespace_names_the_connector(self):
-        extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "search",
-                                                       "namespace": "mcp__jira", "call_id": "k2", "arguments": "{}"}},
-                 {"type": "response_item", "payload": {"type": "function_call", "name": "lookup",
-                                                       "namespace": "crm", "call_id": "k3", "arguments": "{}"}},
-                 {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "k2",
-                                                       "output": f"t {fx.GH_TOKEN}"}}]
-        records = list(device_bundle.read(fx.device_bundle(self.tmp.name, extra_codex=extra))[0])
-        self.assertEqual([r.tool_name for r in records if r.source == "codex" and r.role == TOOL_CALL],
-                         ["shell", "mcp__jira__search", "lookup"])
-        found = [f for f in analyze(records).findings if f.source == "codex" and f.role == TOOL_RESULT]
-        self.assertEqual([(f.tool_name, f.connector) for f in found], [("mcp__jira__search", "jira")])
-
-    def test_a_result_that_names_its_connector_gets_a_block(self):
-        for recs in (
-                [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
-                 Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search",
-                        connector="Jira", tool_use_id="x")],
-                [Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search",
-                        connector="Jira", tool_use_id="gone")]):
-            doc = report.build(analyze(recs), {}, [])
-            self.assertEqual([f["connector"] for f in doc["findings"]], ["Jira"])
-            self.assertIn("Jira", doc["connectors"])
-            page = report.to_html(doc)
-            i = list(doc["connectors"]).index("Jira") + 1
-            jira = re.search(rf'id="conn-{i}"><summary>(.*?)</summary>(.*?)</details>', page, re.S)
-            self.assertEqual(jira.group(1), "Jira · 1 calls")  # the call and its findings share one connector
-            self.assertIn('href="#cv-1"', jira.group(2))
-            self.assertEqual(list(doc["connectors"]), ["Jira"])  # the call left the built-in bucket
-            # integration_name alone, with no server and no prefix, is a product tool (the rule of the calls)
-            self.assertFalse(doc["connectors"]["Jira"]["external"])
-        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
-                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search",
-                       connector="Jira", server_url="https://mcp.jira.example/sse", tool_use_id="x")]
-        self.assertTrue(analyze(recs).connectors["Jira"]["external"])
-
-    def test_a_moved_call_takes_its_user_dates_and_findings_along(self):
-        C, R = TOOL_CALL, TOOL_RESULT
-        recs = [Record("claude_api", "b@x", "c2", C, "{}", tool_name="web_search", tool_use_id="y",
-                       timestamp="2026-10-05T00:00:00Z"),
-                Record("claude_api", "a@x", "c1", C, f"{{\"q\": \"{fx.GH_TOKEN}\"}}", tool_name="search",
-                       tool_use_id="x", timestamp="2026-10-01T00:00:00Z"),
-                Record("claude_api", "a@x", "c1", R, "ok", tool_name="search", connector="Jira", tool_use_id="x")]
-        result = analyze(recs)
-        built_in = result.connectors[analyze_mod.BUILT_IN]
-        self.assertEqual((built_in["calls"], built_in["users"], built_in["first"]), (1, ["b@x"], "2026-10-05T00:00:00Z"))
-        self.assertEqual((result.connectors["Jira"]["calls"], result.connectors["Jira"]["users"]), (1, ["a@x"]))
-        self.assertEqual([f.connector for f in result.findings if f.rule_id == "github_token"], ["Jira"])
-
-    def test_each_missing_call_is_one_use(self):
-        R = TOOL_RESULT
-        recs = [Record("claude_api", "a@x", "c1", TOOL_CALL, "{}", tool_name="get", connector="Jira", tool_use_id="k"),
-                Record("claude_api", "b@x", "c2", R, "x", tool_name="get", connector="Jira", tool_use_id="m1"),
-                Record("claude_api", "c@x", "c3", R, "x", tool_name="find", connector="Jira", tool_use_id="m2")]
-        jira = analyze(recs).connectors["Jira"]
-        self.assertEqual((jira["calls"], jira["users"], jira["tools"]), (3, ["a@x", "b@x", "c@x"], {"get": 2, "find": 1}))
-
-    def test_one_server_is_one_connector(self):
-        recs = [Record("claude_api", "a@x", "c", TOOL_CALL, "{}", tool_name="search", server_url="https://mcp.jira.example",
-                       tool_use_id="x"),
-                Record("claude_api", "a@x", "c", TOOL_RESULT, "ok", tool_name="search", connector="Jira", tool_use_id="x"),
-                Record("claude_api", "a@x", "c", TOOL_CALL, "{}", tool_name="search", connector="Jira",
-                       server_url="https://mcp.jira.example", tool_use_id="z")]
-        result = analyze(recs)
-        self.assertEqual(list(result.connectors), ["Jira"])
-        self.assertEqual(result.connectors["Jira"]["calls"], 2)
-
-    def test_a_split_finding_keeps_its_own_tool_and_date(self):
-        C, R = TOOL_CALL, TOOL_RESULT
-        recs = [Record("claude_code", "u@x", "c1", C, "{}", tool_name="mcp__github__get", tool_use_id="a"),
-                Record("claude_code", "u@x", "c1", R, f"t {fx.GH_TOKEN}", tool_use_id="a",
-                       timestamp="2026-09-01T00:00:00Z"),
-                Record("claude_code", "u@x", "c1", C, "{}", tool_name="mcp__jira__get", tool_use_id="b"),
-                Record("claude_code", "u@x", "c1", R, f"t {fx.GH_TOKEN}", tool_use_id="b",
-                       timestamp="2026-10-01T00:00:00Z")]
-        got = sorted((f.connector, f.tool_name, f.timestamp[:7]) for f in analyze(recs).findings)
-        self.assertEqual(got, [("github", "mcp__github__get", "2026-09"), ("jira", "mcp__jira__get", "2026-10")])
-
-    def test_a_call_with_no_id_is_counted_at_once(self):
-        recs = [Record("codex", "u@x", "s", TOOL_CALL, f"{{\"k\": \"{fx.GH_TOKEN}\"}}", tool_name="shell")
-                for _ in range(3)]
-        result = analyze(recs)
-        self.assertEqual(result.connectors["Codex built-in tools"]["calls"], 3)
-        self.assertEqual([f.connector for f in result.findings], ["Codex built-in tools"])
-
-    def test_a_matched_result_named_by_its_server_prefix(self):
-        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
-                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="mcp__mcp.jira.example__search",
-                       server_url="https://mcp.jira.example", tool_use_id="x")]
-        result = analyze(recs)
-        self.assertEqual(list(result.connectors), ["mcp.jira.example"])
-        self.assertTrue(result.connectors["mcp.jira.example"]["external"])
-        self.assertEqual([f.connector for f in result.findings], ["mcp.jira.example"])
-
-    def test_a_built_in_result_with_no_id_joins_its_bucket(self):
-        recs = [Record("chatgpt_export", "u@x", "c", TOOL_CALL, "print(1)", tool_name="python"),
-                Record("chatgpt_export", "u@x", "c", TOOL_RESULT, f"out {fx.GH_TOKEN}", tool_name="python")]
-        result = analyze(recs)
-        self.assertEqual(result.connectors["ChatGPT built-in tools"]["calls"], 1)  # no second call
-        self.assertEqual([f.connector for f in result.findings], ["ChatGPT built-in tools"])
-        self.assertNotIn("No finding in its tool data.", report.to_html(report.build(result, {}, [])))
-
-    def test_a_call_and_result_with_no_ids_count_once(self):
-        records, _ = claude_export.read(fx.claude_export(self.tmp.name))
-        result = analyze(records)
-        self.assertEqual((result.connectors["jira"]["calls"], result.connectors["jira"]["tools"]), (1, {"mcp__jira__search": 1}))
-        recs = [Record("chatgpt_export", "u@x", "c", TOOL_CALL, "{}", tool_name="crm:lookup"),
-                Record("chatgpt_export", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="crm:lookup")]
-        result = analyze(recs)
-        self.assertEqual(result.connectors["crm"]["calls"], 1)
-        self.assertEqual([f.connector for f in result.findings], ["crm"])
-
-    def test_built_in_results_with_no_call_get_a_block(self):
-        recs = [Record("chatgpt_export", "u@x", "c", TOOL_RESULT, f"out {fx.SSN}", tool_name="python"),
-                Record("chatgpt_export", "u@x", "c", TOOL_RESULT, "page", tool_name="browser")]
-        result = analyze(recs)
-        bucket = result.connectors["ChatGPT built-in tools"]
-        self.assertEqual((bucket["calls"], bucket["tools"]), (2, {"python": 1, "browser": 1}))
-        self.assertEqual([f.connector for f in result.findings], ["ChatGPT built-in tools"])
-        self.assertNotIn("No finding in its tool data.", report.to_html(report.build(result, {}, [])))
-
-    def test_a_result_named_only_by_its_server_url(self):
-        recs = [Record("claude_code", "u@x", "s", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
-                Record("claude_code", "u@x", "s", TOOL_RESULT, f"t {fx.GH_TOKEN}", server_url="https://mcp.acme.example/sse",
-                       tool_use_id="x")]
-        result = analyze(recs)
-        self.assertEqual(list(result.connectors), ["mcp.acme.example"])
-        self.assertEqual([f.connector for f in result.findings], ["mcp.acme.example"])
-
-    def test_codex_default_namespace_stays_built_in(self):
-        extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
-                                                       "call_id": "k9", "arguments": "{}"}}]
-        result = analyze(device_bundle.read(fx.device_bundle(self.tmp.name, extra_codex=extra))[0])
-        codex = {k: v for k, v in result.connectors.items() if k.startswith("Codex") or k == "functions"}
-        self.assertEqual(list(codex), ["Codex built-in tools"])
-        self.assertFalse(codex["Codex built-in tools"]["external"])
 
     def test_a_user_with_only_omitted_findings_says_so(self):
         page = report.to_html(report.build(analyze(self.records()), {}, [], max_findings=0))

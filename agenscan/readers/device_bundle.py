@@ -186,8 +186,6 @@ def _codex(rel: str, data: bytes, owner: str, stats: ReadStats) -> Iterator[Reco
             continue
         base = dict(source="codex", user=owner, conversation_id=session,
                     timestamp=str(obj.get("timestamp") or ""), project=project)
-        call_id = payload.get("call_id")  # ties a call to its output
-        tool_ids = {"tool_use_id": call_id[:200]} if isinstance(call_id, str) and call_id else {}
         ptype = payload.get("type")
         if ptype == "message":
             role = payload.get("role")
@@ -201,14 +199,10 @@ def _codex(rel: str, data: bytes, owner: str, stats: ReadStats) -> Iterator[Reco
         elif ptype in ("function_call", "local_shell_call", "custom_tool_call", "mcp_tool_call"):
             seen = True
             args = payload.get("arguments", payload.get("input", payload.get("action")))
-            name = str(payload.get("name") or ptype)
-            namespace = payload.get("namespace")  # an MCP tool can come as name "search", namespace "mcp__jira"
-            if isinstance(namespace, str) and namespace.startswith("mcp__"):  # other namespaces are built in
-                name = f"{namespace}__{name}"
-            yield Record(role=TOOL_CALL, tool_name=name[:300], text=as_text(args), **tool_ids, **base)
+            yield Record(role=TOOL_CALL, tool_name=str(payload.get("name") or ptype), text=as_text(args), **base)
         elif ptype in ("function_call_output", "custom_tool_call_output", "mcp_tool_call_output"):
             seen = True
-            yield Record(role=TOOL_RESULT, text=as_text(payload.get("output")), **tool_ids, **base)
+            yield Record(role=TOOL_RESULT, text=as_text(payload.get("output")), **base)
         elif ptype == "reasoning":
             stats.skipped["codex:reasoning"] += 1
         else:

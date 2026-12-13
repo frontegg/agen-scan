@@ -684,18 +684,12 @@ def to_html(doc: dict) -> str:
     conv_detail = "".join(conv_rows_html)
     conn_detail_parts = []
     for k, v in doc.get("connectors", {}).items():
-        g = [f for f in shown_findings if f.get("connector") == k]
-        hidden = sum(1 for f in doc["findings"][shown:] if f.get("connector") == k)
-        hidden_note = (f"<p>{_num(hidden)} findings in its tool data are only in findings.json.</p>"
-                       if hidden else "")
         tools_rows = [[f"<code>{_e(tn)}</code>", _num(n)] for tn, n in v["tools"].items()]
         users_html = ", ".join(user_link(u) for u in v["users"]) or "none"
         body = (f'<p>Server <code>{_e(v["server"])}</code> · {_num(v["calls"])} calls · '
                 f'<span class="nw">{_e(v["first"][:10])}</span> to <span class="nw">{_e(v["last"][:10])}</span></p>'
                 f"<p>Users: {users_html}</p>"
-                + table("Tools", ["Tool", "Calls"], tools_rows, num={1})
-                + ("<h4>Findings in its tool data</h4>" + by_detector(g) + by_conversation(g) if g
-                   else "" if hidden else "<p>No finding in its tool data.</p>") + hidden_note)
+                + table("Tools", ["Tool", "Calls"], tools_rows, num={1}))
         conn_detail_parts.append(detail(conn_ids[k], f'{_e(k)} · {_num(v["calls"])} calls', body, "connectors"))
     conn_detail = "".join(conn_detail_parts)
 
