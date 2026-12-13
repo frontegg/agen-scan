@@ -344,7 +344,7 @@ def _command(doc: dict) -> tuple[str, str]:
                 parts += [("flag", flag), ("", str(opts[key]))]
         if opts.get("no_sessions"):
             parts.append(("flag", "--no-sessions"))
-    if opts.get("model_off") or opts.get("model_on"):  # on: stop when the model is missing, never rules only
+    if opts.get("model_off") or opts.get("model_on"):  # on is the default: shown only when it was typed
         parts += [("flag", "--model"), ("", "off" if opts.get("model_off") else "on")]
     if opts.get("model_dir"):
         parts += [("flag", "--model-dir"), ("", "<dir>")]
