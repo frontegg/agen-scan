@@ -4,11 +4,16 @@ version: agenscan.__version__. model: the pinned model version, also a pre-relea
 that wheel from the GitHub release model-v<model>); no pin fails: the image always has the model. release:
 "true" when version and pin may be released (verify_release.release_problem: a final version needs a final pin,
 an rc version X.Y.ZrcN takes an rc or a final pin) and there is no tag v<version> yet, or that tag is on this
-commit (its own claim, on a re-run): the push publishes the image tag once. tag: the image tag of a release
+commit (its own claim, on a re-run), and this push changed __version__: the version at --before (the commit
+main was on before the push, github.event.before) is another one. A later push that still reports the version
+is never a release, also when its publish job runs first: only the push that set the version can claim it. An
+unknown --before (not in the clone, or all zeros) is no release. Without --before: compare with HEAD^ (a pull
+request, which publishes nothing). The push publishes the image tag once. tag: the image tag of a release
 version (1.0.0, or 1.0.0-rc1 for 1.0.0rc1); empty when release is false.
 Reads the code as text (verify_release.read_constants), never imports it.
 """
 import argparse
+import ast
 import importlib.util
 import subprocess
 import sys
@@ -24,9 +29,28 @@ def _verify():
     return mod
 
 
+def version_at(repo: Path, ref: str):
+    """(True, __version__ of agenscan/__init__.py at ref, None when the file is not there), or (False, None)
+    when ref is no commit of this clone. Reads the file from git as text, never runs it."""
+    r = subprocess.run(["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=repo,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return False, None
+    r = subprocess.run(["git", "show", f"{r.stdout.strip()}:agenscan/__init__.py"], cwd=repo,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return True, None
+    for node in ast.parse(r.stdout).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__version__"
+                                                for t in node.targets):
+            return True, ast.literal_eval(node.value)
+    return True, None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", default=".", type=Path)
+    ap.add_argument("--before", default="", help="the commit before the push (github.event.before)")
     args = ap.parse_args(argv)
     verify = _verify()
     consts = verify.read_constants(args.repo)
@@ -45,6 +69,21 @@ def main(argv=None) -> int:
     # A final version needs a final model: with an rc pin it goes into sha-<commit> images only. An rc version
     # takes an rc or a final pin. A dev version is never released.
     release = verify.release_problem(version, pinned[0]) is None and (owner is None or owner == commit("HEAD"))
+    if release:
+        # Only the push that changed __version__ claims it (a rebase merge: the bump may be any of its commits).
+        if args.before:
+            known, before = (False, None) if set(args.before) == {"0"} else version_at(args.repo, args.before)
+        else:
+            known, before = (True, None) if commit("HEAD^") is None else version_at(args.repo, "HEAD^")
+        if not known:
+            print(f"::notice::cannot read the version at {args.before}: this push publishes sha-<commit> only",
+                  file=sys.stderr)
+            release = False
+        elif before == version:
+            print(f"::notice::{version} was set before this push: it publishes sha-<commit> only. A release "
+                  f"comes from the push that sets __version__ (re-run that run, or bump __version__).",
+                  file=sys.stderr)
+            release = False
     print(f"version={version}")
     print(f"model={pinned[0]}")
     print(f"release={'true' if release else 'false'}")

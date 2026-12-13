@@ -77,6 +77,13 @@ class WorkflowTests(unittest.TestCase):
         # The git tag claim keeps two releases apart.
         self.assertNotIn("concurrency:", WORKFLOW.read_text())
 
+    def test_plan_gets_the_commit_before_the_push(self):
+        # Only the push that changed __version__ is a release: the plan compares with github.event.before.
+        build = steps(jobs()["build"])
+        plan = build[one(build, "name: Plan")]
+        self.assertIn("BEFORE: ${{ github.event.before }}", plan)
+        self.assertIn('image_plan.py --repo . --before "$BEFORE"', plan)
+
     def test_actions_pinned_by_sha(self):
         for name, block in jobs().items():
             for ref, comment in re.findall(r"(?m)^\s+(?:- )?uses: (\S+)(.*)$", block):
@@ -339,11 +346,69 @@ class PlanTests(unittest.TestCase):
             git(repo, "tag", tag)
         return repo
 
-    def plan(self, repo):
+    def plan(self, repo, *extra):
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            self.assertEqual(load_plan().main(["--repo", str(repo)]), 0)
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(load_plan().main(["--repo", str(repo), *extra]), 0)
         return dict(l.split("=", 1) for l in buf.getvalue().splitlines())
+
+    def commit(self, repo, version=None, name="later.txt"):
+        if version:
+            (repo / "agenscan" / "__init__.py").write_text(f'__version__ = "{version}"\n')
+        else:
+            (repo / name).write_text(name)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", name)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def history(self):
+        """main on 1.0.0.dev0 (base), the release merge sets 1.0.0rc1 (bump), then another push (later)."""
+        repo = self.make("1.0.0.dev0", ("1.0.0rc1", "a" * 64))
+        base = self.commit(repo, name="base.txt")
+        bump = self.commit(repo, "1.0.0rc1")
+        later = self.commit(repo, name="later.txt")
+        return repo, base, bump, later
+
+    def test_only_the_push_that_sets_the_version_releases(self):
+        # The finding: a later push that still reports 1.0.0rc1 must not take v1.0.0rc1, also before any tag.
+        repo, base, bump, later = self.history()
+        self.assertEqual(self.plan(repo, "--before", bump),
+                         {"version": "1.0.0rc1", "model": "1.0.0rc1", "release": "false", "tag": ""})
+        self.assertEqual(self.plan(repo)["release"], "false")                 # no --before: HEAD^ has 1.0.0rc1
+        git(repo, "checkout", "-q", bump)
+        self.assertEqual(self.plan(repo, "--before", base),
+                         {"version": "1.0.0rc1", "model": "1.0.0rc1", "release": "true", "tag": "1.0.0-rc1"})
+        self.assertEqual(self.plan(repo)["release"], "true")                  # HEAD^ has 1.0.0.dev0
+
+    def test_a_push_of_many_commits_with_the_bump_inside_releases(self):
+        # A rebase merge: the bump is not the head commit; the version at before is what counts.
+        repo, base, bump, later = self.history()
+        self.assertEqual(self.plan(repo, "--before", base)["release"], "true")
+
+    def test_a_rerun_of_the_release_push_is_planned_again(self):
+        repo, base, bump, later = self.history()
+        git(repo, "checkout", "-q", bump)
+        git(repo, "tag", "v1.0.0rc1")
+        self.assertEqual(self.plan(repo, "--before", base)["release"], "true")
+
+    def test_unknown_before_is_no_release(self):
+        repo, base, bump, later = self.history()
+        git(repo, "checkout", "-q", bump)
+        for before in ("0" * 40, "d" * 40, "nope"):
+            with self.subTest(before):
+                self.assertEqual(self.plan(repo, "--before", before)["release"], "false")
+
+    def test_no_version_file_at_before_counts_as_a_change(self):
+        repo = self.make("1.0.0rc1", ("1.0.0rc1", "a" * 64))
+        first = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                               text=True).stdout.strip()
+        git(repo, "rm", "-q", "agenscan/__init__.py")
+        git(repo, "commit", "-q", "-m", "rm")
+        gone = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+        git(repo, "checkout", "-q", first)
+        self.assertEqual(self.plan(repo, "--before", gone)["release"], "true")
 
     def test_dev_version_with_rc_pin(self):
         got = self.plan(self.make("1.0.0.dev0", ("1.0.0rc1", "a" * 64)))
