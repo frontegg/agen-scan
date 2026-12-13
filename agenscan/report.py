@@ -512,7 +512,7 @@ def to_html(doc: dict) -> str:
                            if v["category"] == "credentials" and v["severity"] == "critical")
     totals = table("Totals", ["Item", "Count"], [
         [a("findings", "Findings, all severities"), _num(t["findings"])],
-        [a("secrets", "Secrets to rotate"), _num(critical_secrets)],
+        ["Critical secrets to rotate", _num(critical_secrets)],
         [a("users", "Users at risk"), f'{_num(s["users_at_risk"])} of {_num(t["users"])}'],
         [a("connectors", "Connectors"), _num(len(third))],
         [a("hosts", "Internet hosts called"), _num(hosts_total)]], num={1})
@@ -664,6 +664,12 @@ def to_html(doc: dict) -> str:
                + only_json(v["findings"] - len(user_groups.get(k, [])), "of this user"), "users")
         for k, v in s["by_user"].items())
     conv_groups = group(shown_findings, lambda f: (f["source"], f["conversation_id"]))
+    conv_totals: dict = {}
+    if doc["html_findings_omitted"]:
+        for f in doc["findings"]:
+            key = (f["source"], f["conversation_id"])
+            if key in conv_ids:
+                conv_totals[key] = conv_totals.get(key, 0) + 1
     conv_rows_html = []
     for key, anchor in conv_ids.items():
         g = conv_groups[key]
@@ -678,18 +684,21 @@ def to_html(doc: dict) -> str:
                 f'{forensic_link}</p>'
                 + table("Each finding. Values are masked.",
                         ["Severity", "Detector", "Date", "Where", "Tool", "Count", "Mask"], rows, num={5},
-                        head_col=False) + cut(len(g), "findings"))
+                        head_col=False) + cut(len(g), "findings")
+                + only_json(conv_totals.get(key, len(g)) - len(g), "of this conversation"))
         conv_rows_html.append(detail(anchor, f'{_tag(worst(g))} <code>{_e(key[1][:13])}</code> · {_e(g[0]["user"])} · '
                                              f'{_num(len(g))} findings', body, "conversations"))
     conv_detail = "".join(conv_rows_html)
     conn_detail_parts = []
     for k, v in doc.get("connectors", {}).items():
         tools_rows = [[f"<code>{_e(tn)}</code>", _num(n)] for tn, n in v["tools"].items()]
+        other = v["calls"] - sum(v["tools"].values())  # the connector table keeps its 8 most used tools
+        other_note = f"<p>{_num(other)} calls are to other tools.</p>" if other > 0 else ""
         users_html = ", ".join(user_link(u) for u in v["users"]) or "none"
         body = (f'<p>Server <code>{_e(v["server"])}</code> · {_num(v["calls"])} calls · '
                 f'<span class="nw">{_e(v["first"][:10])}</span> to <span class="nw">{_e(v["last"][:10])}</span></p>'
                 f"<p>Users: {users_html}</p>"
-                + table("Tools", ["Tool", "Calls"], tools_rows, num={1}))
+                + table(f"Top {len(tools_rows)} tools", ["Tool", "Calls"], tools_rows, num={1}) + other_note)
         conn_detail_parts.append(detail(conn_ids[k], f'{_e(k)} · {_num(v["calls"])} calls', body, "connectors"))
     conn_detail = "".join(conn_detail_parts)
 

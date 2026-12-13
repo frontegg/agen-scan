@@ -193,6 +193,19 @@ class ReportTest(Base):
         self.assertIn("3 more users are in findings.json.", sev)
         self.assertIn("3 more conversations are in findings.json.", sev)
 
+    def test_a_partial_conversation_and_a_cut_tool_list_say_so(self):
+        result = analyze(self.records(), hash_key=KEY)
+        result.findings = [_finding(conversation_id="c1", value_hash=f"h{i}") for i in range(5)]
+        result.connectors = {"jira": {"calls": 12, "users": ["a@x.com"], "tools": {"search": 7, "get": 3},
+                                      "server": "", "first": "", "last": "", "external": True}}
+        page = report.to_html(report.build(result, {}, [], max_findings=2))
+        cv1 = re.search(r'id="cv-1">(.*?)</details>', page, re.S).group(1)
+        self.assertIn("3 findings of this conversation are only in findings.json.", cv1)
+        conn = re.search(r'id="conn-1">(.*?)</details>', page, re.S).group(1)
+        self.assertIn("Top 2 tools", conn)
+        self.assertIn("2 calls are to other tools.", conn)
+        self.assertIn("<th scope=\"row\">Critical secrets to rotate</th>", page)
+
     def test_a_user_with_only_omitted_findings_says_so(self):
         page = report.to_html(report.build(analyze(self.records()), {}, [], max_findings=0))
         u1 = re.search(r'id="u-1">(.*?)</details>', page, re.S).group(1)
