@@ -197,6 +197,10 @@ class ReportTest(Base):
         doc["inputs"] = ["claude_api: dump"]
         self.assertIn("paths not shown: agen-scan scan --claude-api-dump dump --model-dir &lt;dir&gt;\"",
                       report.to_html(doc))
+        doc["scan_options"] = {"model_on": True, "isolate": True}
+        doc["inputs"] = ["claude_export: e.zip"]
+        self.assertIn("paths not shown: agen-scan scan --claude-export e.zip --model on --isolate\"",
+                      report.to_html(doc))
         doc["scan_options"] = {}
         doc["inputs"] = ["claude_export: -audit.zip"]  # a leading dash: one argument, never an option
         self.assertIn("paths not shown: agen-scan scan --claude-export=-audit.zip\"", report.to_html(doc))
@@ -413,7 +417,8 @@ class WriteTest(Base):
         self.assertEqual(code, 0, err)
         with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["scan_options"], {
-                "model_off": True, "model_dir": False, "pseudonymize_users": True, "fetch_claude": False,
+                "model_off": True, "model_on": False, "isolate": False, "model_dir": False,
+                "pseudonymize_users": True, "fetch_claude": False,
                 "no_sessions": False, "since_days": None, "max_chats": None, "fetched_input": None})
         with open(os.path.join(self.out, "report.html"), encoding="utf-8") as fh:
             html = fh.read()
@@ -1753,6 +1758,17 @@ class OpenReportTests(unittest.TestCase):
             self.assertEqual(self._run_windows(out, no_open=True), [])
             self.assertEqual(self._run_windows(out, env={"CI": "1"}), [])
 
+    def test_ctrl_c_while_the_opener_starts_is_a_note(self):
+        import agenscan.__main__ as cli
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            path = os.path.join(os.path.abspath(out), "report.html")
+            with contextlib.redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(cli, "_launch_report", side_effect=KeyboardInterrupt):
+                cli._open_report(self._args(out), 0)  # no exception
+            self.assertEqual(err.getvalue(),
+                             f"note: the report may still be opening. If not, open {path} in a browser.\n")
+
     def test_a_failed_open_is_a_note(self):
         with tempfile.TemporaryDirectory() as out:
             open(os.path.join(out, "report.html"), "w").close()
@@ -1805,9 +1821,13 @@ class OpenReportTests(unittest.TestCase):
             popen.return_value.wait.return_value = 0
             cli._run_isolated(["scan"], [])
         self.assertNotIn(cli.FETCHED_ENV, popen.call_args[1]["env"])
-        # the variable counts only in a real isolated child
+        # the variable counts only in a real isolated child, and one set in the shell never reaches it
         with mock.patch.dict(os.environ, {cli.FETCHED_ENV: json.dumps(fetched)}):
             self.assertEqual(cli._parent_fetch(), {})
+            with mock.patch.object(cli.subprocess, "Popen") as popen:
+                popen.return_value.wait.return_value = 0
+                cli._run_isolated(["scan"], [])
+            self.assertNotIn(cli.FETCHED_ENV, popen.call_args[1]["env"])
 
     def test_old_no_prefix_still_means_no_sessions(self):
         import agenscan.__main__ as cli

@@ -532,7 +532,8 @@ def _guarded_scan(args, run: _Run) -> int:
         since_days, max_chats, no_sessions = fetch.get("since_days"), fetch.get("max_chats"), fetch.get("no_sessions")
     else:
         since_days, max_chats, no_sessions = args.since_days, args.max_chats, args.no_sessions
-    options = {"model_off": args.model == "off", "model_dir": args.model_dir is not None,
+    options = {"model_off": args.model == "off", "model_on": args.model == "on", "isolate": bool(args.isolate),
+               "model_dir": args.model_dir is not None,
                "pseudonymize_users": bool(args.pseudonymize_users),
                "fetch_claude": bool(args.fetch_claude or fetch), "fetched_input": fetched_input,
                "since_days": since_days, "max_chats": max_chats, "no_sessions": bool(no_sessions)}
@@ -683,6 +684,7 @@ def _run_isolated(argv: list, prefix: list | None = None, fetched: dict | None =
             return prefix
     unavailable = UNAVAILABLE
     env = _child_env()
+    env.pop(FETCHED_ENV, None)  # only this run's fetch reaches the child, never a value from the shell
     if fetched:
         env[FETCHED_ENV] = json.dumps(fetched)
     try:  # -P: the cwd is not put on sys.path, so a folder named agenscan there is never imported
@@ -896,6 +898,15 @@ def _opener(path: str):
 
 
 def _open_report(args, code: int) -> None:
+    """See _launch_report. A Ctrl-C at any point while the report opens never fails the finished scan."""
+    try:
+        _launch_report(args, code)
+    except KeyboardInterrupt:
+        path = os.path.abspath(os.path.join(getattr(args, "out", "."), "report.html"))
+        _err(f"note: the report may still be opening. If not, open {path} in a browser.")
+
+
+def _launch_report(args, code: int) -> None:
     """After a scan that ended with exit 0, open report.html. Only in an interactive terminal (not in CI, a
     pipe or `docker run` without -t), never with --no-open. Runs after the egress guard has ended: the guard
     blocks new processes. A failure to open is a note, never an error: the report is written."""

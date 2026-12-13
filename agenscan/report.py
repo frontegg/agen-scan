@@ -305,7 +305,7 @@ def _split_input(name: str) -> tuple[str, str]:
     return (label, rest) if sep and label in INPUT_FLAGS else ("", str(name))
 
 
-SCAN_OPTIONS = ("model_off", "model_dir", "pseudonymize_users", "fetch_claude", "no_sessions")
+SCAN_OPTIONS = ("model_off", "model_on", "isolate", "model_dir", "pseudonymize_users", "fetch_claude", "no_sessions")
 FETCH_LIMITS = ("since_days", "max_chats")  # whole numbers or None
 
 
@@ -343,12 +343,14 @@ def _command(doc: dict) -> tuple[str, str]:
                 parts += [("flag", flag), ("", str(opts[key]))]
         if opts.get("no_sessions"):
             parts.append(("flag", "--no-sessions"))
-    if opts.get("model_off"):
-        parts += [("flag", "--model"), ("", "off")]
+    if opts.get("model_off") or opts.get("model_on"):  # on: stop when the model is missing, never rules only
+        parts += [("flag", "--model"), ("", "off" if opts.get("model_off") else "on")]
     if opts.get("model_dir"):
         parts += [("flag", "--model-dir"), ("", "<dir>")]
     if opts.get("pseudonymize_users"):
         parts.append(("flag", "--pseudonymize-users"))
+    if opts.get("isolate"):
+        parts.append(("flag", "--isolate"))
     if doc.get("forensic"):
         parts.append(("flag", "--forensic"))
     text = " ".join(p for _, p in parts)
