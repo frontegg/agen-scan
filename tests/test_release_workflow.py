@@ -676,6 +676,17 @@ class MainTests(unittest.TestCase):
         code, _ = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "image", ["--index", "ghcr"])
         self.assertEqual(code, 0)
 
+    def test_core_needs_its_model_on_the_index_also_with_both_wheels_in_the_draft(self):
+        fx = Fixture(self.tmp / "both", model_version="1.0.0rc1", gate_set="synthetic", version="1.0.0rc1")
+
+        def not_published(version, dest, index):
+            raise RuntimeError("not on the index")
+        self.mod.download_model_wheel = not_published
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "core")
+        self.assertNotEqual(code, 0)
+        self.assertIn("cannot fetch the published agenscan-model==1.0.0rc1", err.getvalue())
+
     def test_rc_version_with_final_pin_goes_to_pypi(self):
         fx = Fixture(self.tmp / "rcfin", version="1.0.0rc1")
         self.mod.download_model_wheel = lambda v, d, i: fx.model_wheel()

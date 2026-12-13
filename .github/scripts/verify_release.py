@@ -411,7 +411,9 @@ def main(argv=None) -> int:
         problems += [f"{whl.name}: {p}" for p in check_core_wheel(whl, args.repo, consts)]
     checked_model = None
     if pinned is not None:
-        if model:
+        # A core upload needs its model on that index first, also when the draft holds the model wheel: the
+        # model stage publishes it, and the core stage never does.
+        if model and args.stage != "core":
             checked_model = model[0]
         elif args.stage in ("model", "image"):
             problems.append(f"stage={args.stage}, but the draft has no model wheel")
