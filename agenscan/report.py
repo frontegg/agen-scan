@@ -626,7 +626,7 @@ def to_html(doc: dict) -> str:
 <header class="pad">
 <div class="meta"><span><strong>AgenScan</strong> {_e(version)} · by Agen.co</span><span>run {_e(date)}</span></div>
 <pre class="cmd" aria-label="Command that produced this report, quoted for a POSIX shell, paths not shown: {_e(cmd_text)}"><span class="ps" aria-hidden="true">$ </span>{cmd_html}</pre>
-<p class="cmdnote">Quoted for a POSIX shell (macOS, Linux, WSL). In Windows Command Prompt, use double quotes.</p>
+<p class="cmdnote">Quoted for a POSIX shell (macOS, Linux, WSL).</p>
 <nav aria-label="Report sections"><ul>{nav_html}</ul></nav>
 </header>
 <main id="main" class="pad">

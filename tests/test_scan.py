@@ -175,7 +175,8 @@ class ReportTest(Base):
                       "claude-export.zip --chatgpt-export &#x27;input 1&#x27; --device-bundles lee/bundles "
                       "--forensic\"", cmd)
         self.assertIn('<span class="flag">--claude-export</span> claude-export.zip', cmd)
-        self.assertIn("Quoted for a POSIX shell (macOS, Linux, WSL). In Windows Command Prompt, use double quotes.", html)
+        self.assertIn('<p class="cmdnote">Quoted for a POSIX shell (macOS, Linux, WSL).</p>', html)
+        self.assertNotIn("Command Prompt", html)
         self.assertNotIn("--out", cmd)
         self.assertIn("[info]</span> input: Claude organization data export (claude-export.zip)", html)
         for inputs in ([], ["export"]):
