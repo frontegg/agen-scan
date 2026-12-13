@@ -468,22 +468,29 @@ class WheelCheckTests(unittest.TestCase):
         self.assertTrue(any("__main__.py" in p for p in changed), changed)
 
     def test_core_version_and_extra_pin(self):
+        # Each bad METADATA keeps the valid README body: the check must fail on the pin or version, not the README.
         fx = self.full
         d = "agenscan-1.0.0.dist-info/METADATA"
         head = b"Name: agenscan\nVersion: 1.0.0\n"
         np = b'Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
         pin = b'Requires-Dist: agenscan-model==1.0.0; extra == "model"\n'
-        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: head + pin + np + b"\n" + fx.readme})), [])  # order is free
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin.replace(b"1.0.0", b"9.9.9")})))
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np})))
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + pin})))
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np.replace(b"<3", b"<4") + pin})))
-        extra = b'Requires-Dist: requests; extra == "model"\n'
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin + extra})))
-        wrong_version = b"Name: agenscan\nVersion: 1.0.1\n" + np + pin
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: wrong_version})))
-        fx = self.core_only
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin})))
+        readme = b"\n" + fx.readme
+
+        def problems(fixture, headers):
+            got = self.check_core(fixture, fixture.core_wheel(**{d: headers + readme}))
+            self.assertNotIn("the wheel's README differs from README.md at the release commit", got)
+            return got
+        self.assertEqual(problems(fx, head + pin + np), [])  # order is free
+        for bad in (head + np + pin.replace(b"1.0.0", b"9.9.9"), head + np, head + pin,
+                    head + np.replace(b"<3", b"<4") + pin,
+                    head + np + pin + b'Requires-Dist: requests; extra == "model"\n'):
+            with self.subTest(bad):
+                got = problems(fx, bad)
+                self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)
+        got = problems(fx, b"Name: agenscan\nVersion: 1.0.1\n" + np + pin)
+        self.assertIn("core version 1.0.1 != agenscan.__version__ 1.0.0", got)
+        got = problems(self.core_only, head + np + pin)
+        self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)
 
     def test_injected_dependency_is_a_problem(self):
         fx = self.full
@@ -661,8 +668,9 @@ class MainTests(unittest.TestCase):
         final = Fixture(self.tmp / "finsyn", gate_set="synthetic")
         self.assertIn('gate.json gate_set must be "hand-labelled", got \'synthetic\'',
                       self.mod.check_model_wheel(final.model_wheel(), final.repo, final.consts))
-        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
-        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))  # no extra
+        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n\n" + fx.readme   # the README is valid
+        got = self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts)
+        self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)  # no extra
 
     def test_rc_pin_goes_to_pypi_only_with_an_rc_version(self):
         # a final or a dev version with an rc pin: image stage only (sha-<commit> images)
@@ -752,8 +760,9 @@ class MainTests(unittest.TestCase):
         fx = Fixture(self.tmp / "final")
         self.assertEqual(fx.consts["PINNED_MANIFEST"][0], "1.0.0")
         d = "agenscan-1.0.0.dist-info/METADATA"
-        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
-        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))
+        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n\n" + fx.readme   # the README is valid
+        got = self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts)
+        self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)
         code, _ = self.run_main(fx, [fx.core_wheel()], "model")
         self.assertNotEqual(code, 0)                               # stage model needs the model wheel
 
