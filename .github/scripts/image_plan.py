@@ -1,9 +1,12 @@
-"""Print the image plan for image.yml as GITHUB_OUTPUT lines: version, model, release.
+"""Print the image plan for image.yml as GITHUB_OUTPUT lines: version, model, release, tag.
 
 version: agenscan.__version__. model: the pinned model version, also a pre-release pin (the build needs
 that wheel from the GitHub release model-v<model>); no pin fails: the image always has the model. release:
-"true" when version and pin are final and there is no tag v<version> yet, or that tag is on this commit (its
-own claim, on a re-run): the push publishes <version> once. Reads the code as text (verify_release.read_constants), never imports it.
+"true" when version and pin may be released (verify_release.release_problem: a final version needs a final pin,
+an rc version X.Y.ZrcN takes an rc or a final pin) and there is no tag v<version> yet, or that tag is on this
+commit (its own claim, on a re-run): the push publishes the image tag once. tag: the image tag of a release
+version (1.0.0, or 1.0.0-rc1 for 1.0.0rc1); empty when release is false.
+Reads the code as text (verify_release.read_constants), never imports it.
 """
 import argparse
 import importlib.util
@@ -29,7 +32,6 @@ def main(argv=None) -> int:
     consts = verify.read_constants(args.repo)
     version = consts["version"]
     pinned = consts["PINNED_MANIFEST"]
-    final = bool(verify.FINAL_VERSION.fullmatch(version or ""))
     def commit(ref):
         r = subprocess.run(["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=args.repo,
                            capture_output=True, text=True)
@@ -40,11 +42,13 @@ def main(argv=None) -> int:
     if not pinned:
         print("no PINNED_MANIFEST: the image always has the local model", file=sys.stderr)
         return 1
-    # A version release needs a final model too: an rc pin goes into sha-<commit> images only.
-    release = final and bool(verify.FINAL_VERSION.fullmatch(pinned[0])) and (owner is None or owner == commit("HEAD"))
+    # A final version needs a final model: with an rc pin it goes into sha-<commit> images only. An rc version
+    # takes an rc or a final pin. A dev version is never released.
+    release = verify.release_problem(version, pinned[0]) is None and (owner is None or owner == commit("HEAD"))
     print(f"version={version}")
     print(f"model={pinned[0]}")
     print(f"release={'true' if release else 'false'}")
+    print(f"tag={verify.docker_tag(version) if release else ''}")
     return 0
 
 

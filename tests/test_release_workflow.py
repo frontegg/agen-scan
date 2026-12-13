@@ -63,10 +63,10 @@ def git(repo, *args):
 class Fixture:
     """A temp git repo at 'sha' plus builders for matching wheels."""
 
-    def __init__(self, tmp, with_model=True, model_version="1.0.0", gate_set="hand-labelled"):
+    def __init__(self, tmp, with_model=True, model_version="1.0.0", gate_set="hand-labelled", version="1.0.0"):
         self.tmp = Path(tmp)
         self.repo = self.tmp / "repo"
-        self.version = "1.0.0"
+        self.version = version
         self.model_version = model_version
         self.with_model = with_model
         self.core_sources = {
@@ -115,8 +115,8 @@ class Fixture:
         files.update(change)
         return {k: v for k, v in files.items() if v is not None}
 
-    def core_wheel(self, name="agenscan-1.0.0-py3-none-any.whl", record=None, **change):
-        path = self.tmp / name
+    def core_wheel(self, name=None, record=None, **change):
+        path = self.tmp / (name or f"agenscan-{self.version}-py3-none-any.whl")
         write_wheel(path, self.core_files(**change), record)
         return path
 
@@ -135,8 +135,8 @@ class Fixture:
         files.update(change)
         return {k: v for k, v in files.items() if v is not None}
 
-    def model_wheel(self, name="agenscan_model-1.0.0-py3-none-any.whl", record=None, **change):
-        path = self.tmp / name
+    def model_wheel(self, name=None, record=None, **change):
+        path = self.tmp / (name or f"agenscan_model-{self.model_version}-py3-none-any.whl")
         write_wheel(path, self.model_files(**change), record)
         return path
 
@@ -644,15 +644,70 @@ class MainTests(unittest.TestCase):
         bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
         self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))  # no extra
 
-    def test_rc_pin_is_for_the_image_stage_only(self):
-        fx = Fixture(self.tmp / "rcpypi", model_version="1.0.0rc1", gate_set="synthetic")
-        rc = fx.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
-        self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
-        for stage, wheels in (("model", [rc]), ("core", [fx.core_wheel()])):
-            with self.subTest(stage), contextlib.redirect_stderr(io.StringIO()) as err:
-                code, _ = self.run_main(fx, wheels, stage)
-            self.assertNotEqual(code, 0)
-            self.assertIn(f"stage={stage}: the model pin 1.0.0rc1 is a pre-release", err.getvalue())
+    def test_rc_pin_goes_to_pypi_only_with_an_rc_version(self):
+        # a final or a dev version with an rc pin: image stage only (sha-<commit> images)
+        for version in ("1.0.0", "1.0.0.dev0"):
+            fx = Fixture(self.tmp / f"rcpypi-{version}", model_version="1.0.0rc1", gate_set="synthetic",
+                         version=version)
+            rc = fx.model_wheel()
+            self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
+            for stage, wheels in (("model", [rc]), ("core", [fx.core_wheel()])):
+                with self.subTest(version=version, stage=stage), contextlib.redirect_stderr(io.StringIO()) as err:
+                    code, _ = self.run_main(fx, wheels, stage)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"stage={stage}: the model pin 1.0.0rc1 is a pre-release", err.getvalue())
+
+    def test_rc_version_with_rc_pin_goes_to_pypi(self):
+        fx = Fixture(self.tmp / "rcrc", model_version="1.0.0rc1", gate_set="synthetic", version="1.0.0rc1")
+        code, out = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "model")
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan_model-1.0.0rc1-py3-none-any.whl"])
+        calls = []
+
+        def fake_download(version, dest, index):
+            calls.append(version)
+            return fx.model_wheel()
+        self.mod.download_model_wheel = fake_download
+        code, out = self.run_main(fx, [fx.core_wheel()], "core")
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["1.0.0rc1"])                     # the published rc model is checked
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan-1.0.0rc1-py3-none-any.whl"])
+        self.assertEqual((out / "VERSION").read_text(), "1.0.0rc1\n")
+        code, _ = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "image", ["--index", "ghcr"])
+        self.assertEqual(code, 0)
+
+    def test_rc_version_with_final_pin_goes_to_pypi(self):
+        fx = Fixture(self.tmp / "rcfin", version="1.0.0rc1")
+        self.mod.download_model_wheel = lambda v, d, i: fx.model_wheel()
+        code, out = self.run_main(fx, [fx.core_wheel()], "core")
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan-1.0.0rc1-py3-none-any.whl"])
+
+    def test_pypi_takes_only_final_and_rc_versions(self):
+        cases = [("1.0.0.dev0", "1.0.0"), ("1.0.0a1", "1.0.0"), ("1.0.0b1", "1.0.0"), ("1.0.0.post1", "1.0.0"),
+                 ("1.0.0rc1", "1.0.0b1"), ("1.0.0rc1", "1.0.0.dev0")]
+        for version, pin in cases:
+            fx = Fixture(self.tmp / f"pypi-{version}-{pin}", model_version=pin, gate_set="synthetic", version=version)
+            self.mod.download_model_wheel = lambda v, d, i, fx=fx: fx.model_wheel()
+            for stage, wheels in (("model", [fx.model_wheel()]), ("core", [fx.core_wheel()])):
+                with self.subTest(version=version, pin=pin, stage=stage), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertNotEqual(self.run_main(fx, wheels, stage)[0], 0)
+        core_only = Fixture(self.tmp / "pypi-dev-core", with_model=False, version="1.0.0.dev0")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(self.run_main(core_only, [core_only.core_wheel()], "core")[0], 0)
+        self.assertIn("version 1.0.0.dev0 is not a release version", err.getvalue())
+
+    def test_release_problem(self):
+        ok = [("1.0.0", "1.0.0"), ("1.0.1", "1.0.0"), ("1.0.0rc1", "1.0.0rc1"), ("1.0.0rc1", "1.0.0"),
+              ("1.0.0rc2", "1.0.0rc1")]
+        bad = [("1.0.0", "1.0.0rc1"), ("1.0.0.dev0", "1.0.0"), ("1.0.0.dev0", "1.0.0rc1"), ("1.0.0a1", "1.0.0"),
+               ("1.0.0b1", "1.0.0"), ("1.0.0.post1", "1.0.0"), ("1.0.0rc1", "1.0.0a1"), ("1.0.0rc1", "1.0.0.dev0"),
+               ("1.0.0-rc1", "1.0.0"), ("1.0.0rc1.dev0", "1.0.0"), ("", "1.0.0")]
+        for version, pin in ok:
+            self.assertIsNone(self.mod.release_problem(version, pin), (version, pin))
+        for version, pin in bad:
+            self.assertIsNotNone(self.mod.release_problem(version, pin), (version, pin))
 
     def test_final_version_needs_a_final_pin(self):
         fx = Fixture(self.tmp / "rcfinal", model_version="1.0.0rc1")   # version 1.0.0, pin 1.0.0rc1

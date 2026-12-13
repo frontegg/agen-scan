@@ -292,7 +292,10 @@ def _install_hint() -> str | None:
     if ".dev" in version:
         return 'see "Local model" in README.md'
     spec = f"'agenscan[model]=={version}'"
-    return f"pipx install --force {spec} (or uvx --from {spec} agen-scan)"
+    # A release candidate (1.0.0rc1) pins an rc model too. pip takes exact pre-release pins; --prerelease allow
+    # lets uv take the rc model as a transitive pin.
+    uv_pre = "--prerelease allow " if "rc" in version else ""
+    return f"pipx install --force {spec} (or uvx {uv_pre}--from {spec} agen-scan)"
 
 
 def _install_it(hint: str) -> str:
