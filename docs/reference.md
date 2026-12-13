@@ -232,7 +232,9 @@ it again.
   a shared folder such as `/tmp`: another local user can make the folder first
   and read or replace the bundles.
 - Windows needs `tar.exe` (Windows 10 1803 or later, Server 2019 or later). It
-  prints `wrote <bundle> (N files)`, with no MCP part.
+  prints `wrote <bundle> (N files)`, with no MCP part. It does not check the
+  `tar` exit code (for example on a full disk): check that each bundle exists
+  and is not 0 bytes.
 - Get the scripts without a clone, pinned to this release, from
   `https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/<file>`.
   Deploy `collect.sh` and `mcp_inventory.py` together: without

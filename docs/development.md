@@ -154,11 +154,11 @@ move, so the order matters.
    ```
 
    Update `SECURITY.md` and `CHANGELOG.md` by hand.
-5. Merge the version change. `image.yml` claims the git tag `v<version>`
-   and waits for approval in the ghcr environment.
-6. Approve it. The workflow then publishes `<tag>` (for example `1.0.0-rc1`)
-   to Docker Hub and ghcr.io, with an attestation. Only a final version moves
-   `latest`.
+5. Merge the version change. `image.yml` waits for approval in the ghcr
+   environment. The git tag `v<version>` does not exist yet.
+6. Approve it. The workflow then claims the git tag `v<version>` and publishes
+   `<tag>` (for example `1.0.0-rc1`) to Docker Hub and ghcr.io, with an
+   attestation. Only a final version moves `latest`.
 7. Make a draft GitHub release `v<version>` that holds one core wheel of this
    version and one model wheel (`release.yml` checks this). The model wheel
    version is `PINNED_MANIFEST` in `agenscan/classifier.py`, not the core
