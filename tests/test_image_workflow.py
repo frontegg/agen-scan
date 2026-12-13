@@ -400,13 +400,39 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(self.plan(repo, "--before", before)["release"], "false")
 
     def test_before_is_read_like_the_head_version(self):
-        # One parser for both sides: an annotated or repeated __version__ at before is still the same version.
-        for text in ('__version__: str = "1.0.0rc1"\n', '__version__ = "0.1"\n__version__ = "1.0.0rc1"\n'):
+        # One parser for both sides: the unusual form is at before (the commit version_at reads), HEAD is a
+        # plain later commit. A parser of plain `name = value` only misreads or cannot read these forms.
+        plan = load_plan()
+        cases = [('__version__: str = "1.0.0rc1"\n', "1.0.0rc1", "false"),
+                 ('__version__ = "0.1"\n__version__ = "1.0.0rc1"\n', "1.0.0rc1", "false"),
+                 ('__version__: str = "0.9.0rc1"\n', "0.9.0rc1", "true"),
+                 ('__version__ = "1.0.0rc1"\n__version__ = "0.9.0rc1"\n', "0.9.0rc1", "true")]
+        for text, at_before, release in cases:
             with self.subTest(text):
                 repo, base, bump, later = self.history()
                 (repo / "agenscan" / "__init__.py").write_text(text)
-                git(repo, "commit", "-q", "-am", "same version, other form")
-                self.assertEqual(self.plan(repo, "--before", later)["release"], "false")
+                git(repo, "commit", "-q", "-am", "other form")
+                odd = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                                     text=True).stdout.strip()
+                self.commit(repo, "1.0.0rc1")                         # HEAD: plain 1.0.0rc1
+                self.assertEqual(plan.version_at(repo, odd, plan._verify()), (True, at_before))
+                self.assertEqual(self.plan(repo, "--before", odd)["release"], release)
+
+    def test_read_error_at_before_is_no_release(self):
+        # The commit is there but its version file cannot be read (a missing object): fail closed, never
+        # "no file at before", which would count as a change and let a later push take the tags.
+        repo, base, bump, later = self.history()
+        (repo / "agenscan" / "__init__.py").write_text('__version__ = "0.9.0rc1"\n')
+        git(repo, "commit", "-q", "-am", "before")
+        before = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                                text=True).stdout.strip()
+        self.commit(repo, "1.0.0rc1")
+        blob = subprocess.run(["git", "rev-parse", f"{before}:agenscan/__init__.py"], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        plan = load_plan()
+        self.assertEqual(plan.version_at(repo, before, plan._verify()), (False, None))
+        self.assertEqual(self.plan(repo, "--before", before)["release"], "false")
 
     def test_unreadable_version_at_before_is_no_release(self):
         repo, base, bump, later = self.history()
@@ -426,6 +452,8 @@ class PlanTests(unittest.TestCase):
         gone = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
                               text=True).stdout.strip()
         git(repo, "checkout", "-q", first)
+        plan = load_plan()
+        self.assertEqual(plan.version_at(repo, gone, plan._verify()), (True, None))
         self.assertEqual(self.plan(repo, "--before", gone)["release"], "true")
 
     def test_dev_version_with_rc_pin(self):

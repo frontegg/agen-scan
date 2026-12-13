@@ -30,17 +30,27 @@ def _verify():
 
 
 def version_at(repo: Path, ref: str, verify):
-    """(True, __version__ of agenscan/__init__.py at ref, None when the file is not there), or (False, None)
-    when ref is no commit of this clone or the value cannot be read. The same parser as the head version
+    """(True, __version__ of agenscan/__init__.py at ref, None when the commit has no such file), or
+    (False, None) when ref is no commit of this clone or the file cannot be read (fail closed: a read error
+    is never "no file", so it never looks like a version change). The same parser as the head version
     (verify_release._literal) reads the file from git as text, never runs it."""
     r = subprocess.run(["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=repo,
                        capture_output=True, text=True)
     if r.returncode != 0:
         return False, None
-    r = subprocess.run(["git", "show", f"{r.stdout.strip()}:agenscan/__init__.py"], cwd=repo,
-                       capture_output=True)
+    sha = r.stdout.strip()
+    # The tree of the commit says if the file is there: an empty listing is "not in that commit".
+    r = subprocess.run(["git", "ls-tree", sha, "--", "agenscan/__init__.py"], cwd=repo,
+                       capture_output=True, text=True)
     if r.returncode != 0:
+        return False, None
+    if not r.stdout.strip():
         return True, None
+    if r.stdout.split(None, 2)[1:2] != ["blob"]:
+        return False, None
+    r = subprocess.run(["git", "show", f"{sha}:agenscan/__init__.py"], cwd=repo, capture_output=True)
+    if r.returncode != 0:
+        return False, None
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "__init__.py"
         path.write_bytes(r.stdout)
