@@ -217,6 +217,10 @@ it again.
   As root on Linux, `/root` is not collected (only `/Users/*` and `/home/*`).
 - macOS and Linux: every bundle is mode 0600, and one that root wrote is owned
   by root. Copy it with `sudo` and `chown` it to the user that runs the scan.
+- Windows scan computer: a copied bundle gets the permissions of the folder it
+  goes to. Before you copy, limit `input` and `report` to you and Administrators
+  (the `icacls` loop in the README, Device collector step 2), and check that
+  `icacls` prints "Successfully processed 1 files" for each folder.
 - Windows: `collect.ps1` sets no permissions. A folder that SYSTEM makes under
   `C:\` gets the default permissions, and every local user can read it. Make
   the output folder first with access for SYSTEM and Administrators only
@@ -466,14 +470,16 @@ jobs:
       - name: Fail on critical findings
         run: test "$(jq '[.findings[] | select(.severity == "critical")] | length' report/findings.json)" -eq 0
       - name: Keep the counts only
+        id: counts
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}   # only this run's report
         run: |
-          jq '{counts: (.findings | group_by(.severity) | map({(.[0].severity): length}) | add)}' report/findings.json > counts.json
+          jq '{counts: (.findings | group_by(.severity) | map({(.[0].severity): length}) | add)}' report/findings.json > report/counts.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.counts.outcome == 'success' }}   # a fresh counts file of this run only
         with:
           name: agen-scan-counts
-          path: counts.json
+          path: report/counts.json
+          if-no-files-found: error
           retention-days: 7
 ```
 

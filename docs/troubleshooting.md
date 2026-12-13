@@ -39,7 +39,7 @@ Every exit code is in [reference.md](reference.md#exit-codes).
 | `Cannot connect to the Docker daemon`, or `docker: command not found` | Docker is not running, or not installed | Start Docker Desktop (or `sudo systemctl start docker`), or install Docker |
 | Windows: `python` opens the Microsoft Store | Python is not installed; Windows has a stub | Install Python 3.8 or later from python.org (tick "Add to PATH"), then open a new terminal |
 | `docker compose pull` stops with `manifest unknown` for `frontegg/agen-scan:latest` | `latest` does not exist before 1.0.0, and `AGEN_SCAN_IMAGE` is not set | `export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0-rc1` |
-| `Permission denied` on `input/bundles`, or `cp: … No such file or directory` for the bundle glob | On macOS and Linux every bundle is mode 0600, and one that root wrote is owned by root in a root-only folder; or `input/bundles` does not exist | `mkdir -p input/bundles`, then `sudo sh -c 'cp <out>/*.tar.gz input/bundles/'` and `sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz` |
+| `Permission denied` on `input/bundles`, or `cp: … No such file or directory` for the bundle glob | On macOS and Linux every bundle is mode 0600, and one that root wrote is owned by root in a root-only folder; or `input/bundles` does not exist | `mkdir -p input/bundles`, then `sudo find <out> -name '*.tar.gz' -exec cp {} input/bundles/ \;` and `sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz` |
 | `Permission denied` on `/report` (Linux) | The container user cannot write the report folder | Add `--user "$(id -u):$(id -g)"`. For Compose: `export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)`. |
 | You cannot open the report files (Linux) | They belong to uid 10001 (no `--user`) | `sudo chown -R "$(id -u):$(id -g)" report` |
 | `Permission denied` on Fedora or RHEL | SELinux labels | Add `:z` to each volume, for example `-v "$PWD/input:/input:ro,z"` |
@@ -56,8 +56,8 @@ Every exit code is in [reference.md](reference.md#exit-codes).
 | `<path>: conversations.json not found. This is not a ChatGPT data export.` (exit 2) | `--chatgpt-export` got a folder of ZIPs, or a ZIP that is not a ChatGPT export | Give each ZIP with its own `--chatgpt-export` |
 | `<path>: not a folder and not a tar file` (exit 2) | `--device-bundles` got a file that is not a `.tar.gz` | Give the folder of bundles, for example `/input/bundles` |
 | `<path>: no device bundle found (expected *.tar.gz or a folder with manifest.json)` (exit 2) | The bundle folder is empty, or the copy failed | Copy the bundles again (see the README, Device collector step 2) |
-| `<path>: N bundles found, 0 records parsed: {…}` (exit 2) | No transcript line in the bundles could be read. `{…}` counts the unknown line types, no values. | Report it with that line and `agen-scan --version` |
-| `… The export format is not known.` or `… The export format is not known: {…}` (exit 2) | An export shape that the reader does not know. The `{…}` part lists the unknown keys and counts, no values. | Claude export: run `inspect` and attach its output to an issue. It shows file names, key names and some values: reproduce with synthetic data if you can, or redact the whole output before you post. Docker: `docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export`. `inspect` reads a Claude export only. ChatGPT export: attach the full error line and the top-level file names in the ZIP (`unzip -l <file>.zip`, names only). |
+| `<path>: N bundles found, 0 records parsed: {…}` (exit 2) | No transcript line in the bundles could be read. `{…}` counts the unknown line types. | Report it with that line (redact paths and values) and `agen-scan --version` |
+| `… The export format is not known.` or `… The export format is not known: {…}` (exit 2) | An export shape that the reader does not know. The `{…}` part lists the unknown keys and counts; it can hold values from the export. | Claude export: run `inspect` and attach its output to an issue. It shows file names, key names and some values: reproduce with synthetic data if you can, or redact the whole output before you post. Docker: `docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export`. `inspect` reads a Claude export only. ChatGPT export: attach the full error line and the top-level file names in the ZIP (`unzip -l <file>.zip`, names only). |
 | Exit 2 with a usage message | A missing input, a path that does not exist, or a bad option | Read the message: it names the option. `agen-scan scan --help` lists them all. |
 | `error: out of memory while …` (exit 2) | The readers load the whole export | Use a computer with more RAM, or give Docker more memory |
 | `error: cannot write to the report folder …` | The folder is read-only or is a file | Use another `--out` folder |
@@ -101,7 +101,7 @@ Security problems go to private vulnerability reporting, not to an issue: see
 
 | Safe to share | Never share |
 |---|---|
-| `agen-scan --version`, exit codes, error lines | The export, the API dump folder, collector bundles |
+| `agen-scan --version`, exit codes, and error lines after you redact paths and values | The export, the API dump folder, collector bundles |
 | `agen-scan inspect` output, after you redact names and values | `report/forensic/` (prompt text and unmasked secrets) |
 | The `model` block of `findings.json` | `AGEN_SCAN_DEBUG=1` output (it can hold prompt text) |
 | `findings.json` and `report.html` inside your security team (masks and keyed hashes, but user names and emails) | Any prompt text |
