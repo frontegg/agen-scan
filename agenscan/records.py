@@ -34,6 +34,7 @@ class Record:
     connector: str = ""    # the connector (integration) that owns a tool call
     server_url: str = ""   # the MCP server URL of the connector
     inner_tool: str = ""   # the real tool behind a gateway call such as `call-tool`
+    tool_use_id: str = ""  # the id that ties a tool result to its tool call (`id` of the call, `tool_use_id` of the result)
 
 
 @dataclass

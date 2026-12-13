@@ -464,8 +464,9 @@ Every count is a link to the findings behind it, with plain anchors (no script):
 | A conversation ID | Every finding of that conversation: detector, date, place, tool, mask |
 | A detector | Each finding of that detector |
 
-Each block has a link back to its section. The HTML holds up to 20,000 findings
-(about 11 MB for 7,000); `findings.json` always holds all of them.
+Each block has a link back to its section. The HTML holds up to 10,000 findings
+(about 11 MB for 7,000) and 1,000 rows a table; `findings.json` always holds all
+of them, and each cut says so.
 
 The vendor shows only as "by Agen.co" and one footer link to agen.co. A secret value that looks
 like a documentation placeholder, for example `xoxb-your-token`, is not counted.

@@ -22,7 +22,8 @@ from agenscan import classifier, report
 from agenscan.__main__ import main
 from agenscan.analyze import RULE_CATEGORIES, analyze, mcp_server_of, summarize
 from agenscan.remediation import CATEGORY_TITLES
-from agenscan.records import USER, Record
+from agenscan import analyze as analyze_mod
+from agenscan.records import TOOL_CALL, TOOL_RESULT, USER, Record
 from agenscan.rules import CATEGORIES
 from agenscan.analyze import Finding
 from agenscan.readers import claude_api_dump, claude_export, device_bundle
@@ -185,6 +186,39 @@ class ReportTest(Base):
                 self.assertIn("No finding in its tool data.", c)
         # every block leads back to its section
         self.assertIn('<p class="up"><a href="#conversations">', cv1)
+
+    def test_an_unnamed_tool_result_belongs_to_its_call(self):
+        # fixtures: a Claude Code result names only tool_use_id "t1"; its call is Bash with a connection string
+        doc = self.doc()
+        ssn = [f for f in doc["findings"] if f["rule_id"] == "us_ssn" and f["source"] == "claude_code"]
+        self.assertEqual([(f["tool_name"], f["connector"]) for f in ssn],
+                         [("Bash", analyze_mod.BUILT_IN_OF_SOURCE.get("claude_code", analyze_mod.BUILT_IN))])
+
+    def test_one_value_in_two_connectors_is_two_findings(self):
+        recs = [Record("claude_code", "u@x", "c1", TOOL_CALL, "{}", tool_name="mcp__github__get", tool_use_id="a"),
+                Record("claude_code", "u@x", "c1", TOOL_CALL, "{}", tool_name="mcp__jira__get", tool_use_id="b"),
+                Record("claude_code", "u@x", "c1", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_use_id="a"),
+                Record("claude_code", "u@x", "c1", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_use_id="b")]
+        doc = report.build(analyze(recs), {}, [])
+        self.assertEqual(sorted(f["connector"] for f in doc["findings"] if f["rule_id"] == "github_token"),
+                         ["github", "jira"])
+        page = report.to_html(doc)
+        for i, name in enumerate(doc["connectors"], 1):
+            self.assertNotIn("No finding in its tool data.", re.search(rf'id="conn-{i}">(.*?)</details>', page, re.S).group(1))
+
+    def test_a_connector_with_only_omitted_findings_says_so(self):
+        recs = [Record("claude_code", "u@x", "c1", TOOL_CALL, "{}", tool_name="mcp__github__get", tool_use_id="a"),
+                Record("claude_code", "u@x", "c1", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_use_id="a")]
+        page = report.to_html(report.build(analyze(recs), {}, [], max_findings=0))
+        self.assertIn("1 findings in its tool data are only in findings.json.", page)
+        self.assertNotIn("No finding in its tool data.", page)
+
+    def test_a_drill_down_table_stops_at_rows(self):
+        findings = [_finding(conversation_id="c1", value_hash=f"h{i}") for i in range(report.ROWS + 5)]
+        result = analyze(self.records(), hash_key=KEY)
+        result.findings = findings
+        page = report.to_html(report.build(result, {}, []))
+        self.assertIn("5 more findings are in findings.json.", page)
 
     def test_drill_down_links_need_a_shown_finding(self):
         doc = report.build(analyze(self.records()), {}, [], max_findings=0)

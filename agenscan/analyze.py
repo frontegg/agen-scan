@@ -221,6 +221,8 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
     connectors: dict = defaultdict(lambda: {"calls": 0, "users": set(), "tools": Counter(), "server": "",
                                             "first": "", "last": "", "external": False})
     hosts: dict = defaultdict(lambda: {"calls": 0, "users": set(), "tools": Counter(), "first": "", "last": ""})
+    # (source, conversation, tool_use_id) -> (tool name, connector) of the call, for a result that names no tool
+    call_of: dict[tuple, tuple[str, str]] = {}
     count = user_records = 0
     model_seconds = 0.0
     started = time.perf_counter()
@@ -245,6 +247,8 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         conv.last = max(conv.last, rec.timestamp)
         index = conv.records
         conv.records += 1
+        if rec.role == TOOL_CALL and rec.tool_name and rec.tool_use_id:
+            call_of[(rec.source, rec.conversation_id, rec.tool_use_id)] = (rec.tool_name, connector_of(rec))
         if rec.role == TOOL_CALL and rec.tool_name:
             tools[rec.tool_name] += 1
             server = mcp_server_of(rec.tool_name)
@@ -270,16 +274,20 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
                     progress(user_records, total)
         if rec.role not in OUTBOUND_ROLES:
             continue  # assistant output is not data that the organization sent
+        if rec.tool_name:
+            tool_name, connector = rec.tool_name, connector_of(rec)
+        else:  # a tool result tied to its call by id only
+            tool_name, connector = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id), ("", ""))
         for m in scanner.scan(rec.text):
-            fkey = (rec.source, rec.conversation_id, rec.role, m.rule_id, m.value_hash)
+            # One finding per connector: the same value in the tool data of two connectors is two findings.
+            fkey = (rec.source, rec.conversation_id, rec.role, m.rule_id, m.value_hash, connector)
             f = findings.get(fkey)
             if f:
                 f.count += 1
             else:
                 findings[fkey] = Finding("rule", m.rule_id, m.category, m.severity, rec.source, user,
                                          rec.conversation_id, rec.role, 1, m.mask, m.value_hash,
-                                         rec.tool_name, rec.timestamp,
-                                         connector_of(rec) if rec.tool_name else "")
+                                         tool_name, rec.timestamp, connector)
         if rec.role == USER and scanner.looks_like_code(rec.text):
             fkey = (rec.source, rec.conversation_id, rec.role, "source_code_block", "")
             f = findings.get(fkey)

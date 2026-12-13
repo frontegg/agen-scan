@@ -254,7 +254,7 @@ def model_text(score, threshold) -> str:
 
 
 
-def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int = 20000, max_hosts: int = 200,
+def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int = 10000, max_hosts: int = 200,
           forensic: bool = False, options: dict | None = None) -> dict:
     summary = summarize(result)
     plan = build_plan(summary, bool(result.mcp_servers))
@@ -374,6 +374,7 @@ PREVENT = {
     "connectors": "One gateway for connectors, with a user identity, a policy and a record for each call.",
     "hosts": "A policy on the internet hosts and models that assistants call.",
 }
+ROWS = 1000  # rows of one drill-down table; findings.json holds all
 VIEW_TITLES = {"findings": "Findings", "users": "Users", "connectors": "Connectors and internet hosts"}
 
 
@@ -565,7 +566,7 @@ def to_html(doc: dict) -> str:
     rules_html = ""
     for k, v in s["by_rule"].items():
         rows = []
-        for f in by_rule_rows.get(k, []):
+        for f in by_rule_rows.get(k, [])[:ROWS]:
             conv = conv_link(f)
             if lab:
                 conv = f'<a href="forensic/c/{_e(file_id(f["source"], f["conversation_id"]))}.html">Open conversation</a>'
@@ -597,6 +598,9 @@ def to_html(doc: dict) -> str:
                  f'{_num(doc["html_findings_omitted"])} more are in findings.json.</p>'
                  if doc["html_findings_omitted"] else "")
 
+    def cut(total: int, what: str) -> str:
+        return f"<p>{_num(total - ROWS)} more {what} are in findings.json.</p>" if total > ROWS else ""
+
     def worst(fs: list) -> str:
         return min((f["severity"] for f in fs), key=lambda x: sev_rank.get(x, 9), default="")
 
@@ -618,17 +622,17 @@ def to_html(doc: dict) -> str:
     def by_user(fs: list) -> str:
         groups = sorted(group(fs, lambda f: f["user"]).items(), key=lambda kv: -len(kv[1]))
         rows = [[user_link(k), _num(sum(f["severity"] == "critical" for f in g)),
-                 _num(sum(f["severity"] == "high" for f in g)), _num(len(g))] for k, g in groups]
-        return table("By user", ["User", "Critical", "High", "All"], rows, num={1, 2, 3})
+                 _num(sum(f["severity"] == "high" for f in g)), _num(len(g))] for k, g in groups[:ROWS]]
+        return table("By user", ["User", "Critical", "High", "All"], rows, num={1, 2, 3}) + cut(len(groups), "users")
 
     def by_conversation(fs: list) -> str:
         groups = sorted(group(fs, lambda f: (f["source"], f["conversation_id"])).items(),
                         key=lambda kv: (sev_rank.get(worst(kv[1]), 9), -len(kv[1])))
         rows = [[conv_link(g[0]), user_link(g[0]["user"]),
                  f'<span class="nw">{_e(min((f["timestamp"] for f in g if f["timestamp"]), default="")[:10])}</span>',
-                 _tag(worst(g)), _num(len(g))] for _, g in groups]
+                 _tag(worst(g)), _num(len(g))] for _, g in groups[:ROWS]]
         return table("By conversation", ["Conversation", "User", "First date", "Worst", "Findings"], rows,
-                     num={4})
+                     num={4}) + cut(len(groups), "conversations")
 
     def detail(anchor: str, title: str, body: str, up: str) -> str:
         return (f'<details open class="dd" id="{anchor}"><summary>{title}</summary>{body}{back(up)}</details>')
@@ -660,7 +664,7 @@ def to_html(doc: dict) -> str:
     for key, anchor in conv_ids.items():
         g = conv_groups[key]
         rows = []
-        for f in g:
+        for f in g[:ROWS]:
             mask = _e(model_finding_text(f, doc["model"])) if f["detector"] == "model" else f'<code>{_e(f["mask"])}</code>'
             rows.append([_tag(f["severity"]), rule_link(f["rule_id"]), f'<span class="nw">{_e(f["timestamp"][:10])}</span>',
                          _e(f["role"].replace("_", " ")), f'<code>{_e(f["tool_name"])}</code>', _num(f["count"]), mask])
@@ -670,13 +674,16 @@ def to_html(doc: dict) -> str:
                 f'{forensic_link}</p>'
                 + table("Each finding. Values are masked.",
                         ["Severity", "Detector", "Date", "Where", "Tool", "Count", "Mask"], rows, num={5},
-                        head_col=False))
+                        head_col=False) + cut(len(g), "findings"))
         conv_rows_html.append(detail(anchor, f'{_tag(worst(g))} <code>{_e(key[1][:13])}</code> · {_e(g[0]["user"])} · '
                                              f'{_num(len(g))} findings', body, "conversations"))
     conv_detail = "".join(conv_rows_html)
     conn_detail_parts = []
     for k, v in doc.get("connectors", {}).items():
         g = [f for f in shown_findings if f.get("connector") == k]
+        hidden = sum(1 for f in doc["findings"][shown:] if f.get("connector") == k)
+        hidden_note = (f"<p>{_num(hidden)} findings in its tool data are only in findings.json.</p>"
+                       if hidden else "")
         tools_rows = [[f"<code>{_e(tn)}</code>", _num(n)] for tn, n in v["tools"].items()]
         users_html = ", ".join(user_link(u) for u in v["users"]) or "none"
         body = (f'<p>Server <code>{_e(v["server"])}</code> · {_num(v["calls"])} calls · '
@@ -684,7 +691,7 @@ def to_html(doc: dict) -> str:
                 f"<p>Users: {users_html}</p>"
                 + table("Tools", ["Tool", "Calls"], tools_rows, num={1})
                 + ("<h4>Findings in its tool data</h4>" + by_detector(g) + by_conversation(g) if g
-                   else "<p>No finding in its tool data.</p>"))
+                   else "" if hidden else "<p>No finding in its tool data.</p>") + hidden_note)
         conn_detail_parts.append(detail(conn_ids[k], f'{_e(k)} · {_num(v["calls"])} calls', body, "connectors"))
     conn_detail = "".join(conn_detail_parts)
 
