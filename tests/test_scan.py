@@ -282,6 +282,37 @@ class ReportTest(Base):
                        connector="Jira", server_url="https://mcp.jira.example/sse", tool_use_id="x")]
         self.assertTrue(analyze(recs).connectors["Jira"]["external"])
 
+    def test_a_moved_call_takes_its_user_dates_and_findings_along(self):
+        C, R = TOOL_CALL, TOOL_RESULT
+        recs = [Record("claude_api", "b@x", "c2", C, "{}", tool_name="web_search", tool_use_id="y",
+                       timestamp="2026-10-05T00:00:00Z"),
+                Record("claude_api", "a@x", "c1", C, f"{{\"q\": \"{fx.GH_TOKEN}\"}}", tool_name="search",
+                       tool_use_id="x", timestamp="2026-10-01T00:00:00Z"),
+                Record("claude_api", "a@x", "c1", R, "ok", tool_name="search", connector="Jira", tool_use_id="x")]
+        result = analyze(recs)
+        built_in = result.connectors[analyze_mod.BUILT_IN]
+        self.assertEqual((built_in["calls"], built_in["users"], built_in["first"]), (1, ["b@x"], "2026-10-05T00:00:00Z"))
+        self.assertEqual((result.connectors["Jira"]["calls"], result.connectors["Jira"]["users"]), (1, ["a@x"]))
+        self.assertEqual([f.connector for f in result.findings if f.rule_id == "github_token"], ["Jira"])
+
+    def test_each_missing_call_is_one_use(self):
+        R = TOOL_RESULT
+        recs = [Record("claude_api", "a@x", "c1", TOOL_CALL, "{}", tool_name="get", connector="Jira", tool_use_id="k"),
+                Record("claude_api", "b@x", "c2", R, "x", tool_name="get", connector="Jira", tool_use_id="m1"),
+                Record("claude_api", "c@x", "c3", R, "x", tool_name="find", connector="Jira", tool_use_id="m2")]
+        jira = analyze(recs).connectors["Jira"]
+        self.assertEqual((jira["calls"], jira["users"], jira["tools"]), (3, ["a@x", "b@x", "c@x"], {"get": 2, "find": 1}))
+
+    def test_one_server_is_one_connector(self):
+        recs = [Record("claude_api", "a@x", "c", TOOL_CALL, "{}", tool_name="search", server_url="https://mcp.jira.example",
+                       tool_use_id="x"),
+                Record("claude_api", "a@x", "c", TOOL_RESULT, "ok", tool_name="search", connector="Jira", tool_use_id="x"),
+                Record("claude_api", "a@x", "c", TOOL_CALL, "{}", tool_name="search", connector="Jira",
+                       server_url="https://mcp.jira.example", tool_use_id="z")]
+        result = analyze(recs)
+        self.assertEqual(list(result.connectors), ["Jira"])
+        self.assertEqual(result.connectors["Jira"]["calls"], 2)
+
     def test_codex_default_namespace_stays_built_in(self):
         extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
                                                        "call_id": "k9", "arguments": "{}"}}]
