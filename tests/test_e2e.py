@@ -331,6 +331,17 @@ class EndToEndTest(unittest.TestCase):
         with open(os.path.join(out, "report.html"), encoding="utf-8") as fh:
             self.assertIn("paths not shown: agen-scan scan --chatgpt-export chatgpt-export.zip --fetch-claude mix-dump "
                           "--since-days 30 --max-chats 3 --no-sessions --model off\"", fh.read())
+        # --isolate --fetch-claude: the parent fetched; the child scans the dump and shows the parent's fetch.
+        import agenscan.__main__ as cli
+        out_iso = self.path("mix-report-iso")
+        fetched = json.dumps({"dump": dump, "since_days": 30, "max_chats": 3, "no_sessions": True})
+        with mock.patch.object(cli, "_is_isolated_child", return_value=True), \
+                mock.patch.dict(os.environ, {cli.FETCHED_ENV: fetched}):
+            code, err = _main("scan", f"--claude-api-dump={dump}", "--model", "off", "--out", out_iso)
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(out_iso, "report.html"), encoding="utf-8") as fh:
+            self.assertIn("paths not shown: agen-scan scan --fetch-claude mix-dump --since-days 30 --max-chats 3 "
+                          "--no-sessions --model off\"", fh.read())
         # An existing dump and a new fetch: the report keeps each input's own flag.
         dump2, out2 = self.path("mix-dump2"), self.path("mix-report2")
         with synthetic.MockClaudeApi(self.world) as api:

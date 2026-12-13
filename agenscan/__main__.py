@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import itertools
+import json
 import math
 import os
 import re
@@ -24,6 +25,8 @@ REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
 FETCH_OPTIONS = ("--since-days", "--max-chats", "--no-sessions")
 OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
 ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # the parent's pid; the re-run trusts it only when it equals its own parent pid
+# With --isolate --fetch-claude: the parent's fetch (folder and filters, JSON) for the child's report command.
+FETCHED_ENV = "AGEN_SCAN_FETCHED"
 # Never given to the isolated child: a scan does not fetch. The first one is claude_api.KEY_ENV, written out
 # here because claude_api loads only to fetch (a test checks they are the same).
 FETCH_ENV = ("ANTHROPIC_COMPLIANCE_ACCESS_KEY", "AGEN_SCAN_API_BASE")
@@ -485,6 +488,8 @@ def _guarded_scan(args, run: _Run) -> int:
         readers += [(claude_api_dump.read, p, "claude_api") for p in args.claude_api_dump]
     streams, read_stats, inputs, user_records = [], {}, [], 0
     fetched_input = None  # the report name of the folder this run fetched (--fetch-claude), if any
+    fetch = _parent_fetch()  # --isolate --fetch-claude: the parent fetched, this child only scans
+    fetched_path = run.fetched or fetch.get("dump")
     for fn, path, label in readers:
         try:
             records, stats = fn(path)
@@ -497,7 +502,7 @@ def _guarded_scan(args, run: _Run) -> int:
             read_stats[name]["warnings"] = [re.sub(r"^\S+@\S+: ", "one device: ", w)
                                             for w in read_stats[name]["warnings"]]
         inputs.append(name)
-        if label == "claude_api" and run.fetched and path == run.fetched:
+        if label == "claude_api" and fetched_path and path == fetched_path:
             fetched_input = name
         streams.append(records)
         user_records += stats.user_records
@@ -523,10 +528,14 @@ def _guarded_scan(args, run: _Run) -> int:
         _err(f"warning: the local model could not score {model['errors']:,} of {model['user_records']:,} user "
              f"messages (first error: {next(iter(model['error_types']))}).")
     run.step("writing the report")
+    if fetch:
+        since_days, max_chats, no_sessions = fetch.get("since_days"), fetch.get("max_chats"), fetch.get("no_sessions")
+    else:
+        since_days, max_chats, no_sessions = args.since_days, args.max_chats, args.no_sessions
     options = {"model_off": args.model == "off", "model_dir": args.model_dir is not None,
-               "pseudonymize_users": bool(args.pseudonymize_users), "fetch_claude": bool(args.fetch_claude),
-               "fetched_input": fetched_input,
-               "since_days": args.since_days, "max_chats": args.max_chats, "no_sessions": bool(args.no_sessions)}
+               "pseudonymize_users": bool(args.pseudonymize_users),
+               "fetch_claude": bool(args.fetch_claude or fetch), "fetched_input": fetched_input,
+               "since_days": since_days, "max_chats": max_chats, "no_sessions": bool(no_sessions)}
     doc = report.build(result, read_stats, inputs, forensic=args.forensic, options=options)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
@@ -664,7 +673,7 @@ def _isolation_ready() -> list | int:
     return prefix
 
 
-def _run_isolated(argv: list, prefix: list | None = None) -> int:
+def _run_isolated(argv: list, prefix: list | None = None, fetched: dict | None = None) -> int:
     """Run this scan again with no network and return its exit code. Runs before egress.guard(): the guard
     blocks new processes. The child gets ISOLATED_ENV, so it does not start another one, and it installs
     its own guard. `prefix`: the isolation was already probed."""
@@ -674,6 +683,8 @@ def _run_isolated(argv: list, prefix: list | None = None) -> int:
             return prefix
     unavailable = UNAVAILABLE
     env = _child_env()
+    if fetched:
+        env[FETCHED_ENV] = json.dumps(fetched)
     try:  # -P: the cwd is not put on sys.path, so a folder named agenscan there is never imported
         child = subprocess.Popen([*prefix, sys.executable, "-P", "-m", "agenscan", *argv], env=env)
     except KeyboardInterrupt:
@@ -760,7 +771,9 @@ def _fetch_then_isolate(args, argv: list, scan_parser: argparse.ArgumentParser) 
     code = _scan_command(args, run, fetch_only=True)
     if code or not run.fetched:
         return code
-    code = _run_isolated(_child_argv(argv, scan_parser, run.fetched), prefix)
+    fetched = {"dump": run.fetched, "since_days": args.since_days, "max_chats": args.max_chats,
+               "no_sessions": bool(args.no_sessions)}
+    code = _run_isolated(_child_argv(argv, scan_parser, run.fetched), prefix, fetched)
     if code:
         _err(f"note: {run.fetched} stays and holds the fetched chats. Scan it again with "
              f"--claude-api-dump {run.fetched}.")
@@ -770,6 +783,17 @@ def _fetch_then_isolate(args, argv: list, scan_parser: argparse.ArgumentParser) 
 def _interrupted() -> int:
     print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
     return 130
+
+
+def _parent_fetch() -> dict:
+    """In the isolated child: the fetch the parent made (FETCHED_ENV), else {}. Only for the report command."""
+    if not _is_isolated_child():
+        return {}
+    try:
+        fetch = json.loads(os.environ.get(FETCHED_ENV) or "{}")
+    except ValueError:
+        return {}
+    return fetch if isinstance(fetch, dict) and isinstance(fetch.get("dump"), str) else {}
 
 
 def _is_isolated_child() -> bool:

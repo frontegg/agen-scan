@@ -197,6 +197,9 @@ class ReportTest(Base):
         doc["inputs"] = ["claude_api: dump"]
         self.assertIn("paths not shown: agen-scan scan --claude-api-dump dump --model-dir &lt;dir&gt;\"",
                       report.to_html(doc))
+        doc["scan_options"] = {}
+        doc["inputs"] = ["claude_export: -audit.zip"]  # a leading dash: one argument, never an option
+        self.assertIn("paths not shown: agen-scan scan --claude-export=-audit.zip\"", report.to_html(doc))
 
     def test_score_shows_once_and_tables_are_regions(self):
         doc = self.doc()
@@ -1683,10 +1686,6 @@ class ModelScanTest(Base):
         self.assertIn("(expected agenscan-model 0.0.0rc0), check --model-dir, or use --model off.", err)
         self.assertFalse(os.path.exists(os.path.join(self.out, "findings.json")))
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OpenReportTests(unittest.TestCase):
     """After a scan, report.html opens only in an interactive terminal, only on exit 0, never with --no-open."""
 
@@ -1795,8 +1794,27 @@ class OpenReportTests(unittest.TestCase):
             self.assertEqual(cli.main([*argv, "--isolate"]), 0)
         opened.assert_not_called()
 
+    def test_isolated_child_gets_the_parent_fetch(self):
+        import agenscan.__main__ as cli
+        fetched = {"dump": "/d", "since_days": 7, "max_chats": None, "no_sessions": False}
+        with mock.patch.object(cli.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            self.assertEqual(cli._run_isolated(["scan"], [], fetched), 0)
+        self.assertEqual(json.loads(popen.call_args[1]["env"][cli.FETCHED_ENV]), fetched)
+        with mock.patch.object(cli.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            cli._run_isolated(["scan"], [])
+        self.assertNotIn(cli.FETCHED_ENV, popen.call_args[1]["env"])
+        # the variable counts only in a real isolated child
+        with mock.patch.dict(os.environ, {cli.FETCHED_ENV: json.dumps(fetched)}):
+            self.assertEqual(cli._parent_fetch(), {})
+
     def test_old_no_prefix_still_means_no_sessions(self):
         import agenscan.__main__ as cli
         args = cli._parser().parse_args(["scan", "--fetch-claude", "d", "--no"])
         self.assertTrue(args.no_sessions)
         self.assertFalse(args.no_open)
+
+
+if __name__ == "__main__":
+    unittest.main()

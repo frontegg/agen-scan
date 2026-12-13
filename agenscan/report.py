@@ -331,7 +331,12 @@ def _command(doc: dict) -> tuple[str, str]:
         if label:
             # Only the folder this run fetched was --fetch-claude; another dump stays --claude-api-dump.
             flag = "--fetch-claude" if name == opts.get("fetched_input") else INPUT_FLAGS[label]
-            parts += [("flag", flag), ("", f"<{value}>" if opts.get("pseudonymize_users") else shlex.quote(value))]
+            if opts.get("pseudonymize_users"):
+                parts += [("flag", flag), ("", f"<{value}>")]
+            elif value.startswith("-"):  # `--flag -x` would read -x as an option: one argument, --flag=-x
+                parts.append(("flag", f"{flag}={shlex.quote(value)}"))
+            else:
+                parts += [("flag", flag), ("", shlex.quote(value))]
     if opts.get("fetch_claude"):  # the fetch filters change which chats are in the scan
         for key, flag in (("since_days", "--since-days"), ("max_chats", "--max-chats")):
             if isinstance(opts.get(key), int):
