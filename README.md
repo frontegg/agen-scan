@@ -318,9 +318,11 @@ A bundle holds prompt text. Keep it in a place only the admin can read.
 
 Every service uses the published image, with the local model:
 `AGEN_SCAN_IMAGE`, default `frontegg/agen-scan:latest`. `latest` exists from the
-first version release (1.0.0). Before it, set a commit image, for example
-`export AGEN_SCAN_IMAGE=frontegg/agen-scan:sha-6835e01e7848`. The `scan` service
-runs with `network_mode: none`.
+first version release (1.0.0). Before it, set the `sha-<commit>` image of a main
+commit that has this rule (`export AGEN_SCAN_IMAGE=frontegg/agen-scan:sha-<commit>`):
+its build fails without the model, so every such image has it. Check with
+`docker run --rm <image> --version`: it prints an `agenscan-model` line. The
+`scan` service runs with `network_mode: none`.
 
 ```sh
 export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)
