@@ -86,7 +86,7 @@ jobs:
           test -s /tmp/agen-report/report.html
           # The report files are private to the container user (0600): read them as root.
           sudo cat /tmp/agen-report/findings.json \
-            | python -c 'import json,sys; m=json.load(sys.stdin)["model"]; sys.exit(0 if m["enabled"] else "the scan ran without the model")'
+            | python -c 'import json,sys; m=json.load(sys.stdin)["model"]; sys.exit(0 if m["enabled"] and m["scored"] > 0 else "the model scored no message")'
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

@@ -4,7 +4,9 @@
 #   2. docker compose pull scan                # the published image, with the local model
 #   3. docker compose run --rm scan --claude-export /input/export.zip
 #
-# AGEN_SCAN_IMAGE picks another image, for example frontegg/agen-scan:sha-<commit>.
+# Every service uses the published image: AGEN_SCAN_IMAGE, default frontegg/agen-scan:latest.
+# latest exists from the first version release (1.0.0). Before it, set a commit image:
+#   export AGEN_SCAN_IMAGE=frontegg/agen-scan:sha-<commit>
 #
 # On Linux, first run `export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)`,
 # so that the containers can write the report and the fetch folder.
@@ -39,8 +41,7 @@ services:
   # (a fetch writes only into a new or empty folder). It needs the internet. Extra options go after the
   # service name: `docker compose run --rm fetch --since-days 90`; a later `--out /input/NAME` replaces the folder.
   fetch:
-    image: agen-scan:local
-    build: .
+    image: ${AGEN_SCAN_IMAGE:-frontegg/agen-scan:latest}
     profiles: [api]
     environment:
       ANTHROPIC_COMPLIANCE_ACCESS_KEY: ${ANTHROPIC_COMPLIANCE_ACCESS_KEY:-}

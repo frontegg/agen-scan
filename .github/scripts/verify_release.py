@@ -353,8 +353,14 @@ def main(argv=None) -> int:
     if len(core) > 1 or len(model) > 1:
         problems.append(f"more than one wheel of a kind in the draft: {[w.name for w in wheels]}")
     version = consts["version"] or ""
-    if FINAL_VERSION.fullmatch(version) and pinned is not None and not FINAL_VERSION.fullmatch(pinned[0]):
-        problems.append(f"version {version} is final, but the model pin {pinned[0]} is a pre-release")
+    if pinned is not None and not FINAL_VERSION.fullmatch(pinned[0]):
+        # A pre-release pin (rc1, synthetic gate) goes into sha-<commit> images only: never to PyPI.
+        if FINAL_VERSION.fullmatch(version):
+            problems.append(f"version {version} is final, but the model pin {pinned[0]} is a pre-release")
+        if args.stage != "image":  # stop here: nothing of an rc model is fetched or staged for PyPI
+            print(f"verify failed:\n  - stage={args.stage}: the model pin {pinned[0]} is a pre-release; "
+                  "only the image stage takes it", file=sys.stderr)
+            return 1
     if pinned is None:
         print("variant: core only")
         if args.stage == "model":

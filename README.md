@@ -138,17 +138,18 @@ gh attestation verify oci://docker.io/frontegg/agen-scan:1.0.0 --repo frontegg/a
 
 ### From a clone (Python)
 
-Install the `agen-scan` command from a clone and scan with the rules:
+Install the `agen-scan` command from a clone. `pipx install .` installs the
+core only: install the local model too (see [Local model](#local-model)), or
+scan with the rules only:
 
 ```sh
 pipx install .
-agen-scan scan --claude-export /path/to/export.zip --out /path/to/report
+agen-scan scan --claude-export /path/to/export.zip --model off --out /path/to/report
 ```
 
 The scan uses the local model by default. Without it, the scan stops with
-exit 2 and says how to install it: see [Local model](#local-model).
-`--model off` runs the rules only; the six categories that only the local
-model checks then show "Not scanned" in the report.
+exit 2 and says how to install it. With `--model off` the six categories that
+only the local model checks show "Not scanned" in the report.
 
 To update a host install, run `git pull && pipx install --force .`. Without
 `--force`, `pipx` does nothing.
@@ -315,9 +316,11 @@ A bundle holds prompt text. Keep it in a place only the admin can read.
 
 ### Docker Compose from a clone
 
-The `scan` and `inspect` services use the published image, with the local
-model (`AGEN_SCAN_IMAGE` picks another tag). The `scan` service runs with
-`network_mode: none`.
+Every service uses the published image, with the local model:
+`AGEN_SCAN_IMAGE`, default `frontegg/agen-scan:latest`. `latest` exists from the
+first version release (1.0.0). Before it, set a commit image, for example
+`export AGEN_SCAN_IMAGE=frontegg/agen-scan:sha-6835e01e7848`. The `scan` service
+runs with `network_mode: none`.
 
 ```sh
 export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)

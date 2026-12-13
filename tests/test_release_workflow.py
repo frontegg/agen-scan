@@ -644,6 +644,16 @@ class MainTests(unittest.TestCase):
         bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
         self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))  # no extra
 
+    def test_rc_pin_is_for_the_image_stage_only(self):
+        fx = Fixture(self.tmp / "rcpypi", model_version="1.0.0rc1", gate_set="synthetic")
+        rc = fx.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
+        self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
+        for stage, wheels in (("model", [rc]), ("core", [fx.core_wheel()])):
+            with self.subTest(stage), contextlib.redirect_stderr(io.StringIO()) as err:
+                code, _ = self.run_main(fx, wheels, stage)
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"stage={stage}: the model pin 1.0.0rc1 is a pre-release", err.getvalue())
+
     def test_final_version_needs_a_final_pin(self):
         fx = Fixture(self.tmp / "rcfinal", model_version="1.0.0rc1")   # version 1.0.0, pin 1.0.0rc1
         rc = fx.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
