@@ -279,23 +279,10 @@ def _report_folder_error(out: str) -> str | None:
     return None
 
 
-def _clone_package_dir() -> str | None:
-    """The absolute path of packaging/agenscan-model next to the code (a clone has it, a PyPI install does not)."""
+def _clone_model_package() -> str:
+    """The absolute path of the clone's packaging/agenscan-model, next to the code. Reads no file."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
-    package = os.path.join(root, "packaging", "agenscan-model")
-    return package if os.path.isdir(package) else None
-
-
-def _clone_holds_pinned_model(package: str) -> bool:
-    """True when the clone's model package holds the pinned model: MANIFEST.json with the pinned hash and
-    version, and every model file. git tracks the package but not the model files, so the folder alone says
-    nothing, and an old or partial copy would only fail again."""
-    folder = os.path.join(package, "agenscan_model")
-    try:
-        classifier.verified_manifest(folder)
-    except classifier.ClassifierError:
-        return False
-    return all(os.path.isfile(os.path.join(folder, name)) for name in classifier.MODEL_FILES)
+    return os.path.join(root, "packaging", "agenscan-model")
 
 
 def _install_hint() -> str | None:
@@ -304,14 +291,9 @@ def _install_hint() -> str | None:
         return None
     version = agenscan.__version__
     if os.environ.get("AGEN_SCAN_WRAPPER") == "1":
-        # The clone's own model package: before 1.0.0 (the README's developer install), or when it holds the
-        # pinned model (also before release.yml publishes the pin). Its absolute path: the wrapper keeps the
-        # caller's folder. Else the published model.
-        package = _clone_package_dir()
-        if package and (".dev" in version or _clone_holds_pinned_model(package)):
-            package = f"-e {shlex.quote(package)}"
-        else:
-            package = f"'agenscan-model=={classifier.PINNED_MANIFEST[0]}'"
+        # The wrapper runs only from a clone: always the clone's own model package, by its absolute path (the
+        # wrapper keeps the caller's folder). It never points to a PyPI model that is not published yet.
+        package = f"-e {shlex.quote(_clone_model_package())}"
         return ("a venv outside the clone: python3 -m venv ~/.venvs/agenscan && "
                 f"~/.venvs/agenscan/bin/pip install numpy {package}, then run "
                 'AGEN_SCAN_PYTHON=~/.venvs/agenscan/bin/python ./agen-scan (see "Local model" in README.md)')

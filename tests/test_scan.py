@@ -1,5 +1,4 @@
 import contextlib
-import hashlib
 import html
 import importlib
 import io
@@ -1192,61 +1191,26 @@ class CliTest(Base):
                 self.assertNotIn("README", line)
 
     def test_wrapper_hint(self):
+        # The wrapper runs only from a clone: always the clone's model package by absolute path, for every
+        # version and pin, and no file of the clone is read for the hint.
         import agenscan.__main__ as cli
         os.environ["AGEN_SCAN_WRAPPER"] = "1"
         clone = str(ROOT / "packaging" / "agenscan-model")
-        with mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
-            code, _, err = self.scan()
-        self.assertEqual(code, 2, err)
-        hint = err.split("Install it with: ", 1)[1].splitlines()[0]
-        self.assertIn("venv", hint)
-        self.assertIn("AGEN_SCAN_PYTHON", hint)
-        self.assertIn(f"pip install numpy -e {shlex.quote(clone)},", hint)   # absolute: works from any folder
-        self.assertNotIn("pipx", hint)
-        spaced = "/tmp/my clone/packaging/agenscan-model"
-        for version, pin in (("1.0.0rc1", "1.0.0rc1"), ("1.0.1", "1.0.0")):
+        self.assertEqual(cli._clone_model_package(), clone)
+        for version, pin in (("1.0.0.dev0", "1.0.0rc1"), ("1.0.0rc1", "1.0.0rc1"), ("1.0.1", "1.0.0")):
             with self.subTest(version), mock.patch.object(agenscan, "__version__", version), \
                     mock.patch.object(classifier, "PINNED_MANIFEST", (pin, "ab" * 32)):
-                with mock.patch.object(cli, "_clone_package_dir", return_value=spaced), \
-                        mock.patch.object(cli, "_clone_holds_pinned_model", return_value=True):
-                    code, _, err = self.scan()              # the pinned model in the clone: its package, also for an rc
+                code, _, err = self.scan()
+                self.assertEqual(code, 2, err)
+                hint = err.split("Install it with: ", 1)[1].splitlines()[0]
+                self.assertIn("venv", hint)
+                self.assertIn("AGEN_SCAN_PYTHON", hint)
+                self.assertIn(f"pip install numpy -e {shlex.quote(clone)},", hint)   # absolute: any folder
+                self.assertNotIn("agenscan-model==", hint)
+                self.assertNotIn("pipx", hint)
+                with mock.patch.object(cli, "_clone_model_package", return_value="/tmp/my clone/packaging/agenscan-model"):
+                    code, _, err = self.scan()
                 self.assertIn("pip install numpy -e '/tmp/my clone/packaging/agenscan-model',", err)
-                self.assertNotIn("agenscan-model==", err)
-                with mock.patch.object(cli, "_clone_holds_pinned_model", return_value=False):
-                    code, _, err = self.scan()              # no or another model in the clone: the published model
-                self.assertIn(f"pip install numpy 'agenscan-model=={pin}'", err)
-                self.assertNotIn("packaging/agenscan-model", err)
-                with mock.patch.object(cli, "_clone_package_dir", return_value=None):
-                    code, _, err = self.scan()              # a PyPI install: the published model
-                self.assertIn(f"pip install numpy 'agenscan-model=={pin}'", err)
-                self.assertNotIn("pipx", err)
-
-    def test_clone_model_must_be_the_pinned_one(self):
-        # git tracks packaging/agenscan-model but not the model files: only the pinned manifest and every model
-        # file count; an old manifest or a copy without the weights would fail the same way again.
-        import agenscan.__main__ as cli
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "agenscan").mkdir()
-            folder = root / "packaging" / "agenscan-model" / "agenscan_model"
-            folder.mkdir(parents=True)
-            (folder / "__init__.py").write_text('__version__ = "1.0.0"\n')
-            manifest = json.dumps({"version": "1.0.0", "files": {}}).encode()
-            pin = ("1.0.0", hashlib.sha256(manifest).hexdigest())
-            with mock.patch.object(agenscan, "__file__", str(root / "agenscan" / "__init__.py")), \
-                    mock.patch.object(classifier, "PINNED_MANIFEST", pin):
-                package = cli._clone_package_dir()
-                self.assertEqual(package, str(root / "packaging" / "agenscan-model"))
-                self.assertFalse(cli._clone_holds_pinned_model(package))          # the folder alone
-                (folder / "MANIFEST.json").write_bytes(manifest)
-                self.assertFalse(cli._clone_holds_pinned_model(package))          # no weights
-                for name in classifier.MODEL_FILES:
-                    (folder / name).write_bytes(b"x")
-                self.assertTrue(cli._clone_holds_pinned_model(package))
-                (folder / "MANIFEST.json").write_bytes(manifest + b" ")
-                self.assertFalse(cli._clone_holds_pinned_model(package))          # another (old) manifest
-                (root / "packaging").rename(root / "elsewhere")
-                self.assertIsNone(cli._clone_package_dir())
 
     def test_wrapper_sets_the_flag(self):
         with open(ROOT / "agen-scan", encoding="utf-8") as fh:
