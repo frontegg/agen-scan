@@ -1200,18 +1200,37 @@ class CliTest(Base):
         self.assertIn("-e packaging/agenscan-model", hint)  # the model package of the clone
         self.assertNotIn("pipx", hint)
         import agenscan.__main__ as cli
-        self.assertTrue(cli._clone_has_model_package())    # the tests run in a clone
         for version, pin in (("1.0.0rc1", "1.0.0rc1"), ("1.0.1", "1.0.0")):
             with self.subTest(version), mock.patch.object(agenscan, "__version__", version), \
                     mock.patch.object(classifier, "PINNED_MANIFEST", (pin, "ab" * 32)):
-                code, _, err = self.scan()                  # folder present: the clone's package, also for an rc
+                with mock.patch.object(cli, "_clone_has_model_files", return_value=True):
+                    code, _, err = self.scan()              # model files in the clone: its package, also for an rc
                 self.assertIn("pip install numpy -e packaging/agenscan-model", err)
                 self.assertNotIn("agenscan-model==", err)
-                with mock.patch.object(cli, "_clone_has_model_package", return_value=False):
-                    code, _, err = self.scan()              # folder absent: the published model
+                with mock.patch.object(cli, "_clone_has_model_files", return_value=False):
+                    code, _, err = self.scan()              # no model files (a fresh clone or PyPI): the published model
                 self.assertIn(f"pip install numpy 'agenscan-model=={pin}'", err)
                 self.assertNotIn("packaging/agenscan-model", err)
                 self.assertNotIn("pipx", err)
+
+    def test_clone_model_files_need_the_manifest(self):
+        # git tracks packaging/agenscan-model but not the model files: only a copied-in MANIFEST.json counts.
+        import agenscan.__main__ as cli
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "agenscan").mkdir()
+            package = root / "packaging" / "agenscan-model" / "agenscan_model"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text('__version__ = "1.0.0"\n')
+            with mock.patch.object(agenscan, "__file__", str(root / "agenscan" / "__init__.py")):
+                self.assertFalse(cli._clone_has_model_files())
+                (package / "MANIFEST.json").write_text("{}")
+                self.assertTrue(cli._clone_has_model_files())
+                (package / "MANIFEST.json").unlink()
+                (root / "packaging").rename(root / "elsewhere")
+                self.assertFalse(cli._clone_has_model_files())
+
+    def test_wrapper_sets_the_flag(self):
         with open(ROOT / "agen-scan", encoding="utf-8") as fh:
             self.assertIn("export AGEN_SCAN_WRAPPER=1\n", fh.read())
 
