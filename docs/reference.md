@@ -467,7 +467,8 @@ jobs:
         run: test "$(jq '[.findings[] | select(.severity == "critical")] | length' report/findings.json)" -eq 0
       - name: Keep the counts only
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}   # only this run's report
-        run: jq '{counts: (.findings | group_by(.severity) | map({(.[0].severity): length}) | add)}' report/findings.json > counts.json
+        run: |
+          jq '{counts: (.findings | group_by(.severity) | map({(.[0].severity): length}) | add)}' report/findings.json > counts.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
         with:

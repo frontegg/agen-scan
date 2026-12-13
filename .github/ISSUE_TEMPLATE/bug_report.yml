@@ -63,6 +63,7 @@ body:
     id: result
     attributes:
       label: Exit code and error lines
+      description: "An error line can show paths or values from the input. Redact names and values (people, customers, projects) before you post."
       render: text
     validations:
       required: true
@@ -70,7 +71,7 @@ body:
     id: inspect
     attributes:
       label: inspect output (input errors with a Claude export)
-      description: The output of `agen-scan inspect <path>`. It shows the input and member file names, key names and some values, and an error line can show paths or values from the export. Reproduce the problem with synthetic data (python3 -m tests.synthetic) if you can. Otherwise review the whole output and redact names and values (people, customers, projects) before you post.
+      description: The output of `agen-scan inspect <path>`. It shows the input and member file names, key names and some values, and an error line can show paths or values from the export. Reproduce the problem with synthetic data if you can (in a clone of this repository, python3 -m tests.synthetic --out demo writes demo/claude-export.zip). Otherwise review the whole output and redact names and values (people, customers, projects) before you post.
       render: text
   - type: textarea
     id: model

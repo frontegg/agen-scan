@@ -317,7 +317,9 @@ sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz
 # PowerShell as administrator
 $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 mkdir -Force input/bundles, report
-icacls input\bundles /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"   # you and Administrators only
+foreach ($d in 'input', 'report') {   # you and Administrators only; check it prints "Successfully processed 1 files"
+  icacls $d /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F"
+}
 Copy-Item "$BUNDLES\*.tar.gz" input/bundles/
 ```
 
