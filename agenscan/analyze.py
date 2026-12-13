@@ -86,6 +86,14 @@ URL_RE = re.compile(r"https?://[^\s\"'<>\\)\]}]{4,2000}")
 MAX_URLS_PER_CALL = 20
 
 
+BUILT_IN_BUCKETS = {BUILT_IN, *BUILT_IN_OF_SOURCE.values()}
+
+
+def _external(rec: Record) -> bool:
+    """A tool of the product itself has no server and no connector prefix in its name."""
+    return bool(rec.server_url or mcp_server_of(rec.tool_name) or ":" in rec.tool_name)
+
+
 def connector_of(rec: Record) -> str:
     """The connector that owns a tool call: the export names it, or the tool name holds it."""
     if rec.connector:
@@ -221,8 +229,27 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
     connectors: dict = defaultdict(lambda: {"calls": 0, "users": set(), "tools": Counter(), "server": "",
                                             "first": "", "last": "", "external": False})
     hosts: dict = defaultdict(lambda: {"calls": 0, "users": set(), "tools": Counter(), "first": "", "last": ""})
-    # (source, conversation, tool_use_id) -> (tool name, connector) of the call, for a result that names no tool
-    call_of: dict[tuple, tuple[str, str]] = {}
+    # (source, conversation, tool_use_id) -> [tool name, connector, short tool, user, time] of the call
+    call_of: dict[tuple, list] = {}
+
+    def use(conn: str, user: str, when: str, short: str, server_url: str, external: bool) -> None:
+        """Count one tool use under a connector."""
+        entry = connectors[conn]
+        _seen(entry, user, when)
+        entry["tools"][short] += 1
+        entry["server"] = entry["server"] or host_of(server_url)
+        # A tool of the product itself has no server and no connector prefix in its name.
+        entry["external"] = entry["external"] or external
+
+    def unuse(conn: str, short: str) -> None:
+        """Take one tool use back from a connector (it moves to the connector its result names)."""
+        entry = connectors[conn]
+        entry["calls"] -= 1
+        entry["tools"][short] -= 1
+        if entry["tools"][short] <= 0:
+            del entry["tools"][short]
+        if entry["calls"] <= 0:
+            del connectors[conn]
     count = user_records = 0
     model_seconds = 0.0
     started = time.perf_counter()
@@ -248,19 +275,15 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         index = conv.records
         conv.records += 1
         if rec.role == TOOL_CALL and rec.tool_name and rec.tool_use_id:
-            call_of[(rec.source, rec.conversation_id, rec.tool_use_id)] = (rec.tool_name, connector_of(rec))
+            call_of[(rec.source, rec.conversation_id, rec.tool_use_id)] = [
+                rec.tool_name, connector_of(rec), short_tool(rec), user, rec.timestamp]
         if rec.role == TOOL_CALL and rec.tool_name:
             tools[rec.tool_name] += 1
             server = mcp_server_of(rec.tool_name)
             if server:
                 mcp_servers[server]["calls"] += 1
                 mcp_servers[server]["users"].add(user)
-            entry = connectors[connector_of(rec)]
-            _seen(entry, user, rec.timestamp)
-            entry["tools"][short_tool(rec)] += 1
-            entry["server"] = entry["server"] or host_of(rec.server_url)
-            # A tool of the product itself has no server and no connector prefix in its name.
-            entry["external"] = entry["external"] or bool(rec.server_url or server or ":" in rec.tool_name)
+            use(connector_of(rec), user, rec.timestamp, short_tool(rec), rec.server_url, _external(rec))
             for host in {host_of(u) for u in urls_in(rec.text)} - {""}:
                 _seen(hosts[host], user, rec.timestamp)
                 hosts[host]["tools"][rec.tool_name] += 1
@@ -274,25 +297,22 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
                     progress(user_records, total)
         if rec.role not in OUTBOUND_ROLES:
             continue  # assistant output is not data that the organization sent
-        own = (rec.tool_name, connector_of(rec)) if rec.tool_name else ("", "")
-        call = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id)) if rec.tool_use_id else None
-        if rec.role != TOOL_CALL and rec.connector:
-            # A tool result that names its connector (integration_name) keeps it, and the connector gets an
-            # entry, so its findings have a block even when the call named no connector or is missing.
-            tool_name, connector = (call[0] if call else rec.tool_name), rec.connector
-            entry = connectors[connector]
-            entry["users"].add(user)
-            if rec.timestamp:
-                entry["first"] = min(entry["first"] or rec.timestamp, rec.timestamp)
-                entry["last"] = max(entry["last"], rec.timestamp)
-            entry["server"] = entry["server"] or host_of(rec.server_url)
-            entry["external"] = True
-        elif call and rec.role != TOOL_CALL:
-            # A tool result follows its call: the connector table is built from the calls, so each finding in
-            # tool data lands in exactly one connector block.
-            tool_name, connector = call
-        else:
-            tool_name, connector = own
+        tool_name, connector = (rec.tool_name, connector_of(rec)) if rec.tool_name else ("", "")
+        if rec.role != TOOL_CALL and (rec.tool_name or rec.tool_use_id or rec.connector):
+            # A tool result. Its call and its findings share one connector, the one the connector table counts.
+            named = rec.connector or (connector if connector not in BUILT_IN_BUCKETS else "")
+            call = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id)) if rec.tool_use_id else None
+            if call:
+                if named and named != call[1] and call[1] in BUILT_IN_BUCKETS:
+                    unuse(call[1], call[2])  # the result names the real connector: the call moves there
+                    use(named, call[3], call[4], call[2], rec.server_url, _external(rec))
+                    call[1] = named
+                tool_name, connector = call[0], call[1]
+            elif named:
+                if named not in connectors:  # a result whose call is not in the input stands for one use
+                    use(named, user, rec.timestamp, short_tool(rec) or "(result only)", rec.server_url,
+                        _external(rec))
+                connector = named
         for m in scanner.scan(rec.text):
             # One finding per connector: the same value in the tool data of two connectors is two findings.
             fkey = (rec.source, rec.conversation_id, rec.role, m.rule_id, m.value_hash, connector)

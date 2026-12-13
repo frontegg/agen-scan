@@ -272,8 +272,15 @@ class ReportTest(Base):
             page = report.to_html(doc)
             i = list(doc["connectors"]).index("Jira") + 1
             jira = re.search(rf'id="conn-{i}"><summary>(.*?)</summary>(.*?)</details>', page, re.S)
-            self.assertTrue(jira.group(1).startswith("Jira "))
+            self.assertEqual(jira.group(1), "Jira · 1 calls")  # the call and its findings share one connector
             self.assertIn('href="#cv-1"', jira.group(2))
+            self.assertEqual(list(doc["connectors"]), ["Jira"])  # the call left the built-in bucket
+            # integration_name alone, with no server and no prefix, is a product tool (the rule of the calls)
+            self.assertFalse(doc["connectors"]["Jira"]["external"])
+        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
+                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search",
+                       connector="Jira", server_url="https://mcp.jira.example/sse", tool_use_id="x")]
+        self.assertTrue(analyze(recs).connectors["Jira"]["external"])
 
     def test_codex_default_namespace_stays_built_in(self):
         extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
