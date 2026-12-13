@@ -278,13 +278,20 @@ def _report_folder_error(out: str) -> str | None:
     return None
 
 
+def _clone_has_model_package() -> bool:
+    """True when packaging/agenscan-model is next to the code: a clone has it, a PyPI install does not."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
+    return os.path.isdir(os.path.join(root, "packaging", "agenscan-model"))
+
+
 def _install_hint() -> str | None:
     """How to install the local model (design §4.7). One rule, first match wins."""
     if classifier.PINNED_MANIFEST is None:
         return None
     version = agenscan.__version__
     if os.environ.get("AGEN_SCAN_WRAPPER") == "1":
-        package = ("-e packaging/agenscan-model" if ".dev" in version
+        # The clone's own model package: it is there before the release workflow publishes the pinned model.
+        package = ("-e packaging/agenscan-model" if _clone_has_model_package()
                    else f"'agenscan-model=={classifier.PINNED_MANIFEST[0]}'")
         return ("a venv outside the clone: python3 -m venv ~/.venvs/agenscan && "
                 f"~/.venvs/agenscan/bin/pip install numpy {package}, then run "

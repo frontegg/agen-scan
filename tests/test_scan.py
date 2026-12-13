@@ -1197,18 +1197,21 @@ class CliTest(Base):
         hint = err.split("Install it with: ", 1)[1].splitlines()[0]
         self.assertIn("venv", hint)
         self.assertIn("AGEN_SCAN_PYTHON", hint)
-        self.assertIn("-e packaging/agenscan-model", hint)  # before 1.0.0: the model package of the clone
+        self.assertIn("-e packaging/agenscan-model", hint)  # the model package of the clone
         self.assertNotIn("pipx", hint)
-        with mock.patch.object(agenscan, "__version__", "1.0.1"), \
-                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0", "ab" * 32)):
-            code, _, err = self.scan()
-        self.assertIn("agenscan-model==1.0.0", err)
-        self.assertNotIn("pipx", err)
-        with mock.patch.object(agenscan, "__version__", "1.0.0rc1"), \
-                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0rc1", "ab" * 32)):
-            code, _, err = self.scan()
-        self.assertIn("pip install numpy 'agenscan-model==1.0.0rc1'", err)   # an rc version: the published rc model
-        self.assertNotIn("packaging/agenscan-model", err)
+        import agenscan.__main__ as cli
+        self.assertTrue(cli._clone_has_model_package())    # the tests run in a clone
+        for version, pin in (("1.0.0rc1", "1.0.0rc1"), ("1.0.1", "1.0.0")):
+            with self.subTest(version), mock.patch.object(agenscan, "__version__", version), \
+                    mock.patch.object(classifier, "PINNED_MANIFEST", (pin, "ab" * 32)):
+                code, _, err = self.scan()                  # folder present: the clone's package, also for an rc
+                self.assertIn("pip install numpy -e packaging/agenscan-model", err)
+                self.assertNotIn("agenscan-model==", err)
+                with mock.patch.object(cli, "_clone_has_model_package", return_value=False):
+                    code, _, err = self.scan()              # folder absent: the published model
+                self.assertIn(f"pip install numpy 'agenscan-model=={pin}'", err)
+                self.assertNotIn("packaging/agenscan-model", err)
+                self.assertNotIn("pipx", err)
         with open(ROOT / "agen-scan", encoding="utf-8") as fh:
             self.assertIn("export AGEN_SCAN_WRAPPER=1\n", fh.read())
 
