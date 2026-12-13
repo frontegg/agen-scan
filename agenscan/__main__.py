@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -278,12 +279,23 @@ def _report_folder_error(out: str) -> str | None:
     return None
 
 
-def _clone_has_model_files() -> bool:
-    """True when the clone's model package holds the model (MANIFEST.json copied into
-    packaging/agenscan-model/agenscan_model, as README.md "Local model" says). git tracks the package but not the
-    model files, so the folder alone says nothing; a PyPI install has neither."""
+def _clone_package_dir() -> str | None:
+    """The absolute path of packaging/agenscan-model next to the code (a clone has it, a PyPI install does not)."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
-    return os.path.isfile(os.path.join(root, "packaging", "agenscan-model", "agenscan_model", "MANIFEST.json"))
+    package = os.path.join(root, "packaging", "agenscan-model")
+    return package if os.path.isdir(package) else None
+
+
+def _clone_holds_pinned_model(package: str) -> bool:
+    """True when the clone's model package holds the pinned model: MANIFEST.json with the pinned hash and
+    version, and every model file. git tracks the package but not the model files, so the folder alone says
+    nothing, and an old or partial copy would only fail again."""
+    folder = os.path.join(package, "agenscan_model")
+    try:
+        classifier.verified_manifest(folder)
+    except classifier.ClassifierError:
+        return False
+    return all(os.path.isfile(os.path.join(folder, name)) for name in classifier.MODEL_FILES)
 
 
 def _install_hint() -> str | None:
@@ -292,10 +304,14 @@ def _install_hint() -> str | None:
         return None
     version = agenscan.__version__
     if os.environ.get("AGEN_SCAN_WRAPPER") == "1":
-        # The clone's own model package: before 1.0.0 (the README's developer install), or when the model files
-        # are in it already (also before release.yml publishes the pin). Else the published model.
-        package = ("-e packaging/agenscan-model" if ".dev" in version or _clone_has_model_files()
-               else f"'agenscan-model=={classifier.PINNED_MANIFEST[0]}'")
+        # The clone's own model package: before 1.0.0 (the README's developer install), or when it holds the
+        # pinned model (also before release.yml publishes the pin). Its absolute path: the wrapper keeps the
+        # caller's folder. Else the published model.
+        package = _clone_package_dir()
+        if package and (".dev" in version or _clone_holds_pinned_model(package)):
+            package = f"-e {shlex.quote(package)}"
+        else:
+            package = f"'agenscan-model=={classifier.PINNED_MANIFEST[0]}'"
         return ("a venv outside the clone: python3 -m venv ~/.venvs/agenscan && "
                 f"~/.venvs/agenscan/bin/pip install numpy {package}, then run "
                 'AGEN_SCAN_PYTHON=~/.venvs/agenscan/bin/python ./agen-scan (see "Local model" in README.md)')
