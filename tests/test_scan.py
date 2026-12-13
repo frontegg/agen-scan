@@ -135,6 +135,101 @@ class ReportTest(Base):
         self.assertIn("more findings are in findings.json", report.to_html(doc))
 
 
+    SALES = ("Talk to Agen.co", "Close the gaps", "Agen.co controls it", "Agen.co module", "Browser Shield",
+             "Endpoint Shield", "MCP Gateway", "AI Gateway", "Threat Analyser", "Discovery")
+
+    def test_html_is_offline_and_has_no_sales_copy(self):
+        html = report.to_html(self.doc())
+        # Links and CSS: only https://agen.co leaves the page. A URL can show as data only inside <code>
+        # (an MCP target from the input); it is text, not a link.
+        self.assertEqual([h for h in re.findall(r'href="([^"]*)"', html) if not h.startswith("#")],
+                         ["https://agen.co"])
+        self.assertIn("https://mcp.example.com", html)  # the fixture has an MCP target with a URL
+        outside_code = re.sub(r"<code>.*?</code>", "", html, flags=re.S)
+        self.assertEqual(re.findall(r"https?://[^\s\"'<>)]+", outside_code), ["https://agen.co"])
+        for marker in ("<link", "<img", "<svg", "<script", "src=", "@import", "url(", "@font-face"):
+            self.assertNotIn(marker, html)
+        for words in self.SALES:
+            self.assertNotIn(words, html)
+        self.assertEqual(html.count("Agen.co"), 2)  # "by Agen.co" in the header and in the footer line
+        self.assertIn('<a href="https://agen.co">agen.co</a>', html)
+        self.assertNotIn("animation", html)  # no blinking cursor
+
+    def test_html_theme_tokens_and_fonts(self):
+        html = report.to_html(self.doc())
+        css = html[html.index("<style>"):html.index("</style>")]
+        self.assertIn("@media screen and (prefers-color-scheme: dark)", css)
+        self.assertIn("@media print", css)
+        rules = css[css.index("}", css.index("--sans")):]  # after the first :root block
+        rules = re.sub(r":root\{[^}]*\}", "", rules)
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,6}\b|rgba?\(", rules), [])  # every colour is a token
+        self.assertIn("font:15px/1.65 var(--mono)", css)
+
+    def test_command_line_shows_input_names_only(self):
+        doc = self.doc()
+        doc["inputs"] = ["claude_export: claude-export.zip", "chatgpt_export: input 1", "device_bundles: lee/bundles"]
+        doc["forensic"] = True
+        html = report.to_html(doc)
+        cmd = html[html.index('<pre class="cmd"'):html.index("</pre>")]
+        self.assertIn("aria-label=\"Command that produced this report, quoted for a POSIX shell, paths not shown: agen-scan scan --claude-export "
+                      "claude-export.zip --chatgpt-export &#x27;input 1&#x27; --device-bundles lee/bundles "
+                      "--forensic\"", cmd)
+        self.assertIn('<span class="flag">--claude-export</span> claude-export.zip', cmd)
+        self.assertIn('<p class="cmdnote">Quoted for a POSIX shell (macOS, Linux, WSL).</p>', html)
+        self.assertNotIn("Command Prompt", html)
+        self.assertNotIn("--out", cmd)
+        self.assertIn("[info]</span> input: Claude organization data export (claude-export.zip)", html)
+        for inputs in ([], ["export"]):
+            doc["inputs"], doc["forensic"] = inputs, False
+            html = report.to_html(doc)
+            self.assertIn("Command that produced this report, quoted for a POSIX shell, paths not shown: agen-scan scan\"", html)
+
+    def test_command_line_shows_the_options_that_change_the_result(self):
+        doc = self.doc()
+        doc["inputs"] = ["claude_api: input 1", "chatgpt_export: input 1", "claude_api: input 2"]
+        doc["scan_options"] = {"model_off": True, "model_dir": False, "pseudonymize_users": True,
+                               "fetch_claude": True, "since_days": 30, "max_chats": None, "no_sessions": True,
+                               "fetched_input": "claude_api: input 2"}
+        html = report.to_html(doc)
+        # an existing dump stays --claude-api-dump; only the fetched folder is --fetch-claude
+        self.assertIn("paths not shown: agen-scan scan --claude-api-dump &lt;input 1&gt; --chatgpt-export "
+                      "&lt;input 1&gt; --fetch-claude &lt;input 2&gt; --since-days 30 --no-sessions --model off "
+                      "--pseudonymize-users\"", html)
+        doc["scan_options"] = {"model_dir": True}
+        doc["inputs"] = ["claude_api: dump"]
+        self.assertIn("paths not shown: agen-scan scan --claude-api-dump dump --model-dir &lt;dir&gt;\"",
+                      report.to_html(doc))
+        doc["scan_options"] = {"model_on": True, "isolate": True}
+        doc["inputs"] = ["claude_export: e.zip"]
+        self.assertIn("paths not shown: agen-scan scan --claude-export e.zip --model on --isolate\"",
+                      report.to_html(doc))
+        doc["scan_options"] = {}
+        doc["inputs"] = ["claude_export: -audit.zip"]  # a leading dash: one argument, never an option
+        self.assertIn("paths not shown: agen-scan scan --claude-export=-audit.zip\"", report.to_html(doc))
+
+    def test_score_shows_once_and_tables_are_regions(self):
+        doc = self.doc()
+        html = report.to_html(doc)
+        score = f'{doc["risk"]["score"]} <small>/ 100</small>'
+        self.assertEqual(html.count(score), 1)
+        self.assertNotIn(str(doc["risk"]["score"]), html[html.index("<h1"):html.index("</h1>")])
+        level = doc["risk"]["level"]
+        self.assertIn(f"<p>Level: {level.capitalize()} <span class=\"tag", html)
+        self.assertIn(f"[{level.upper()}]</span></p>", html)
+        tables = html.count("<table>")
+        self.assertGreater(tables, 5)
+        self.assertEqual(html.count('<div class="tw" role="region" tabindex="0" aria-labelledby="cap-'), tables)
+        self.assertEqual(html.count("<caption id=\"cap-"), tables)
+        self.assertIn('<p class="meter" aria-hidden="true">', html)
+        self.assertRegex(html, r'<span class="k-info">\[info\]</span> \d+ connectors give the assistant access')
+        for tag in ("[CRITICAL]", "[HIGH]", "[MEDIUM]", "[LOW]"):
+            self.assertIn(tag, html)
+        # "Do this first" comes right after the score, before the long tables.
+        self.assertLess(html.index('id="score"'), html.index('id="actions"'))
+        self.assertLess(html.index('id="actions"'), html.index('id="categories"'))
+        self.assertIn("Prevent", html.replace("prevent", "Prevent"))
+
+
 class CategoryStateTest(Base):
     def by_cat(self, **kw):
         return summarize(analyze(self.records(), **kw))["by_category"]
@@ -195,9 +290,10 @@ class CategoryStateTest(Base):
         tail = [k for k, v in by_cat.items() if v["state"] != "found"]
         self.assertEqual(tail, [c for c in CATEGORIES if c in tail])
         html = report.to_html(self.doc(analyze(self.records())))
-        row = html.split("HR data</a>")[1].split('<div class="catrow">')[0]
-        self.assertNotIn('class="sev', row)
-        self.assertNotIn('class="bar"', row)
+        row = re.search(r'<tr><th scope="row">HR data</th>(.*?)</tr>', html).group(1)
+        self.assertNotIn('class="tag', row)  # no severity tag: the level cell is a dash
+        self.assertIn("<td>—</td>", row)
+        self.assertIn("Not scanned. The local model was off (--model off).", row)
         md = report.to_markdown(self.doc(analyze(self.records())))
         self.assertIn("| HR data | Not scanned. The local model was off (--model off). | — | 0 | 0 |", md)
 
@@ -317,6 +413,18 @@ class WriteTest(Base):
             code = main(["scan", "--claude-export", fx.claude_export(self.tmp.name), "--model", "off",
                          "--out", self.out, *extra])
         return code, err.getvalue()
+
+    def test_report_command_names_model_off_and_pseudonyms(self):
+        code, err = self.scan("--pseudonymize-users")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["scan_options"], {
+                "model_off": True, "model_on": False, "isolate": False, "model_dir": False,
+                "pseudonymize_users": True, "fetch_claude": False,
+                "no_sessions": False, "since_days": None, "max_chats": None, "fetched_input": None})
+        with open(os.path.join(self.out, "report.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        self.assertIn("agen-scan scan --claude-export &lt;input 1&gt; --model off --pseudonymize-users\"", html)
 
     def test_findings_json_holds_all_findings(self):
         findings = [_finding(conversation_id=f"c{i}", value_hash=f"h{i}") for i in range(3500)]
@@ -1187,8 +1295,10 @@ class CliTest(Base):
         self.assertEqual(code, 0, err)
         html, md = self.text("report.html"), self.text("report.md")
         self.assertIn(f"{self.SCOPE_LINE} 1 of 10 categories not checked.", html)
-        self.assertLess(html.index("class=\"lead\""), html.index(self.SCOPE_LINE))
-        self.assertLess(html.index(self.SCOPE_LINE), html.index('class="dialbox"'))
+        # The caveat sits in the risk score block, at full contrast, before the score parts.
+        block = html[html.index('class="score-block"'):html.index("Risk score drivers</caption>")]
+        self.assertIn(f'<p class="note">{self.SCOPE_LINE} 1 of 10 categories not checked.</p>', block)
+        self.assertEqual(html.count(self.SCOPE_LINE), 1)
         head = md[:md.index("## Risk by category")]
         self.assertIn(f"{self.SCOPE_LINE} 1 of 10 categories not checked.", head)
 
@@ -1284,14 +1394,15 @@ class CliTest(Base):
         html = self.text("report.html")
         view = html[html.index('id="coverage"'):]
         for head in ("Precision", "Recall", "Positives (n_pos)", "Flagged (n_flagged)", "Gate"):
-            self.assertIn(f"<th>{head}</th>", view)
-        row = re.search(r"<tr><td>HR data</td>(.*?)</tr>", view).group(1)
-        for cell in ("0.90", "0.80", "10", "covered"):
-            self.assertIn(f"<td>{cell}</td>", row)
-        self.assertIn("not_covered", re.search(r"<tr><td>Customer data</td>(.*?)</tr>", view).group(1))
+            self.assertRegex(view, rf'<th scope="col"( class="n")?>{re.escape(head)}</th>')
+        row = re.search(r'<tr><th scope="row">HR data</th>(.*?)</tr>', view).group(1)
+        for cell in ("0.90", "0.80", "10"):
+            self.assertIn(f'<td class="n">{cell}</td>', row)
+        self.assertIn("<td>covered</td>", row)
+        self.assertIn("not_covered", re.search(r'<tr><th scope="row">Customer data</th>(.*?)</tr>', view).group(1))
         shutil.rmtree(self.out)
         self.scan("--model", "off")
-        self.assertNotIn("<th>Precision</th>", self.text("report.html"))
+        self.assertNotIn(">Precision</th>", self.text("report.html"))
 
     def test_model_finding_shows_threshold(self):
         with self.stub():
@@ -1581,6 +1692,151 @@ class ModelScanTest(Base):
         self.assertIn(self.model, err)
         self.assertIn("(expected agenscan-model 0.0.0rc0), check --model-dir, or use --model off.", err)
         self.assertFalse(os.path.exists(os.path.join(self.out, "findings.json")))
+
+class OpenReportTests(unittest.TestCase):
+    """After a scan, report.html opens only in an interactive terminal, only on exit 0, never with --no-open."""
+
+    def _args(self, out, no_open=False):
+        import argparse
+        return argparse.Namespace(out=out, no_open=no_open)
+
+    def _run(self, out, code=0, tty=True, no_open=False, platform="darwin", env=None, exit_status=0, which=None):
+        from unittest import mock
+        import agenscan.__main__ as cli
+        with contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.object(cli.sys, "platform", platform), \
+                mock.patch.dict(os.environ, env or {}, clear=True), \
+                mock.patch.object(cli.shutil, "which", return_value=which), \
+                mock.patch.object(cli.sys.stdout, "isatty", return_value=tty), \
+                mock.patch.object(cli.sys.stderr, "isatty", return_value=tty), \
+                mock.patch.object(cli.subprocess, "Popen") as popen:
+            if isinstance(exit_status, BaseException):
+                popen.return_value.wait.side_effect = exit_status
+            else:
+                popen.return_value.wait.return_value = exit_status
+            cli._open_report(self._args(out, no_open), code)
+        self.err = err.getvalue()
+        return popen
+
+    def test_opens_on_success_in_a_terminal(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            path = os.path.join(os.path.abspath(out), "report.html")
+            popen = self._run(out)
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args[0][0], ["open", path])
+            self.assertEqual(self.err, f"opened {path}\n")
+            # Linux with a desktop and xdg-open
+            popen = self._run(out, platform="linux", env={"DISPLAY": ":0"}, which="/usr/bin/xdg-open")
+            self.assertEqual(popen.call_args[0][0], ["/usr/bin/xdg-open", path])
+            self.assertIn("opened", self.err)
+            self.assertTrue(popen.call_args[1]["start_new_session"])  # Ctrl-C does not stop the browser
+            # still running after the wait, or Ctrl-C during it: not checked, a note, no traceback
+            for status in (subprocess.TimeoutExpired("open", 5), KeyboardInterrupt()):
+                self._run(out, exit_status=status)
+                self.assertEqual(self.err, f"note: the report may still be opening. If not, open {path} in a browser.\n")
+
+    def _run_windows(self, out, startfile_error=None, **kw):
+        import agenscan.__main__ as cli
+        calls = []
+
+        def startfile(path):
+            calls.append(path)
+            if startfile_error:
+                raise startfile_error
+        with mock.patch.object(cli.os, "startfile", startfile, create=True):
+            popen = self._run(out, platform="win32", **kw)
+        self.assertFalse(popen.called)  # Windows never starts a process
+        return calls
+
+    def test_windows_opens_with_startfile(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            path = os.path.join(os.path.abspath(out), "report.html")
+            self.assertEqual(self._run_windows(out), [path])
+            self.assertEqual(self.err, f"opened {path}\n")
+            self.assertEqual(self._run_windows(out, startfile_error=OSError("no handler")), [path])
+            self.assertEqual(self.err, f"note: cannot open the report. Open {path} in a browser.\n")
+            self.assertEqual(self._run_windows(out, no_open=True), [])
+            self.assertEqual(self._run_windows(out, env={"CI": "1"}), [])
+
+    def test_ctrl_c_while_the_opener_starts_is_a_note(self):
+        import agenscan.__main__ as cli
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            path = os.path.join(os.path.abspath(out), "report.html")
+            with contextlib.redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(cli, "_launch_report", side_effect=KeyboardInterrupt):
+                cli._open_report(self._args(out), 0)  # no exception
+            self.assertEqual(err.getvalue(),
+                             f"note: the report may still be opening. If not, open {path} in a browser.\n")
+
+    def test_a_failed_open_is_a_note(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            self._run(out, exit_status=1)
+            self.assertIn("note: cannot open the report. Open ", self.err)
+            self.assertNotIn("opened", self.err)
+
+    def test_never_opens_when_not_wanted(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            self.assertFalse(self._run(out, code=2).called)            # the scan failed
+            self.assertFalse(self._run(out, tty=False).called)         # a pipe, docker run without -t
+            self.assertFalse(self._run(out, env={"CI": "true"}).called)  # CI, also with a terminal
+            self.assertFalse(self._run(out, no_open=True).called)      # --no-open
+            self.assertFalse(self._run(out, platform="linux").called)  # no desktop: no DISPLAY
+            self.assertFalse(self._run(out, platform="linux", env={"DISPLAY": ":0"}).called)  # no xdg-open
+        with tempfile.TemporaryDirectory() as out:
+            self.assertFalse(self._run(out).called)                    # no report.html
+
+    def test_main_opens_the_report_outside_the_isolated_child(self):
+        from unittest import mock
+        import agenscan.__main__ as cli
+        argv = ["scan", "--claude-export", "x", "--model", "off", "--out", "o"]
+        with mock.patch.object(cli, "_scan_command", return_value=0), \
+                mock.patch.object(cli, "_open_report") as opened:
+            self.assertEqual(cli.main(argv), 0)
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args[0][1], 0)
+        # --isolate: the parent opens it after the child, the child never does
+        with mock.patch.object(cli, "_is_isolated_child", return_value=False), \
+                mock.patch.object(cli, "_run_isolated", return_value=0), \
+                mock.patch.object(cli, "_open_report") as opened:
+            self.assertEqual(cli.main([*argv, "--isolate"]), 0)
+        opened.assert_called_once()
+        with mock.patch.object(cli, "_is_isolated_child", return_value=True), \
+                mock.patch.object(cli, "_isolated_ok", return_value=True), \
+                mock.patch.object(cli, "_scan_command", return_value=0), \
+                mock.patch.object(cli, "_open_report") as opened:
+            self.assertEqual(cli.main([*argv, "--isolate"]), 0)
+        opened.assert_not_called()
+
+    def test_isolated_child_gets_the_parent_fetch(self):
+        import agenscan.__main__ as cli
+        fetched = {"dump": "/d", "since_days": 7, "max_chats": None, "no_sessions": False}
+        with mock.patch.object(cli.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            self.assertEqual(cli._run_isolated(["scan"], [], fetched), 0)
+        self.assertEqual(json.loads(popen.call_args[1]["env"][cli.FETCHED_ENV]), fetched)
+        with mock.patch.object(cli.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            cli._run_isolated(["scan"], [])
+        self.assertNotIn(cli.FETCHED_ENV, popen.call_args[1]["env"])
+        # the variable counts only in a real isolated child, and one set in the shell never reaches it
+        with mock.patch.dict(os.environ, {cli.FETCHED_ENV: json.dumps(fetched)}):
+            self.assertEqual(cli._parent_fetch(), {})
+            with mock.patch.object(cli.subprocess, "Popen") as popen:
+                popen.return_value.wait.return_value = 0
+                cli._run_isolated(["scan"], [])
+            self.assertNotIn(cli.FETCHED_ENV, popen.call_args[1]["env"])
+
+    def test_old_no_prefix_still_means_no_sessions(self):
+        import agenscan.__main__ as cli
+        args = cli._parser().parse_args(["scan", "--fetch-claude", "d", "--no"])
+        self.assertTrue(args.no_sessions)
+        self.assertFalse(args.no_open)
+
 
 if __name__ == "__main__":
     unittest.main()

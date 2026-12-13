@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import itertools
+import json
 import math
 import os
 import re
@@ -24,6 +25,8 @@ REMOVED_OPTIONS = ("--llm", "--ollama-url", "--llm-max")  # options of 0.1
 FETCH_OPTIONS = ("--since-days", "--max-chats", "--no-sessions")
 OLD_ENV = ("AGEN_SCAN_MODEL", "OLLAMA_URL")
 ISOLATED_ENV = "AGEN_SCAN_ISOLATED"  # the parent's pid; the re-run trusts it only when it equals its own parent pid
+# With --isolate --fetch-claude: the parent's fetch (folder and filters, JSON) for the child's report command.
+FETCHED_ENV = "AGEN_SCAN_FETCHED"
 # Never given to the isolated child: a scan does not fetch. The first one is claude_api.KEY_ENV, written out
 # here because claude_api loads only to fetch (a test checks they are the same).
 FETCH_ENV = ("ANTHROPIC_COMPLIANCE_ACCESS_KEY", "AGEN_SCAN_API_BASE")
@@ -77,6 +80,8 @@ def _parser() -> argparse.ArgumentParser:
                        help="with --fetch-claude: only chats and sessions created in the last N days")
     fetch.add_argument("--max-chats", type=int, default=None, metavar="N",
                        help="with --fetch-claude: stop after N chats")
+    # `--no` was the unique prefix of --no-sessions before --no-open: kept as an exact name, so old commands work.
+    fetch.add_argument("--no", dest="no_sessions", action="store_true", help=argparse.SUPPRESS)
     fetch.add_argument("--no-sessions", action="store_true",
                        help="with --fetch-claude: skip Claude Code and Cowork session transcripts")
     s.add_argument("--device-bundles", action="append", default=[], metavar="DIR",
@@ -89,6 +94,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--pseudonymize-users", action="store_true", help="replace user names with stable pseudonyms")
     s.add_argument("--isolate", action="store_true",
                    help="run the scan with no network at the OS level (Linux: unshare -rn; macOS: sandbox-exec)")
+    s.add_argument("--no-open", action="store_true",
+                   help="do not open report.html when the scan ends (it opens only in an interactive terminal)")
     s.add_argument("--forensic", action="store_true",
                    help="also write forensic pages (REPORT/forensic) that show each finding in its conversation. "
                         "They hold prompt text and secrets.")
@@ -480,6 +487,9 @@ def _guarded_scan(args, run: _Run) -> int:
     if args.claude_api_dump:
         readers += [(claude_api_dump.read, p, "claude_api") for p in args.claude_api_dump]
     streams, read_stats, inputs, user_records = [], {}, [], 0
+    fetched_input = None  # the report name of the folder this run fetched (--fetch-claude), if any
+    fetch = _parent_fetch()  # --isolate --fetch-claude: the parent fetched, this child only scans
+    fetched_path = run.fetched or fetch.get("dump")
     for fn, path, label in readers:
         try:
             records, stats = fn(path)
@@ -492,6 +502,8 @@ def _guarded_scan(args, run: _Run) -> int:
             read_stats[name]["warnings"] = [re.sub(r"^\S+@\S+: ", "one device: ", w)
                                             for w in read_stats[name]["warnings"]]
         inputs.append(name)
+        if label == "claude_api" and fetched_path and path == fetched_path:
+            fetched_input = name
         streams.append(records)
         user_records += stats.user_records
         print(f"read {name}: {stats.records} records, {stats.conversations} conversations, "
@@ -516,7 +528,16 @@ def _guarded_scan(args, run: _Run) -> int:
         _err(f"warning: the local model could not score {model['errors']:,} of {model['user_records']:,} user "
              f"messages (first error: {next(iter(model['error_types']))}).")
     run.step("writing the report")
-    doc = report.build(result, read_stats, inputs, forensic=args.forensic)
+    if fetch:
+        since_days, max_chats, no_sessions = fetch.get("since_days"), fetch.get("max_chats"), fetch.get("no_sessions")
+    else:
+        since_days, max_chats, no_sessions = args.since_days, args.max_chats, args.no_sessions
+    options = {"model_off": args.model == "off", "model_on": args.model == "on", "isolate": bool(args.isolate),
+               "model_dir": args.model_dir is not None,
+               "pseudonymize_users": bool(args.pseudonymize_users),
+               "fetch_claude": bool(args.fetch_claude or fetch), "fetched_input": fetched_input,
+               "since_days": since_days, "max_chats": max_chats, "no_sessions": bool(no_sessions)}
+    doc = report.build(result, read_stats, inputs, forensic=args.forensic, options=options)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
     report_pairs = report.files(doc, args.out)
@@ -653,7 +674,7 @@ def _isolation_ready() -> list | int:
     return prefix
 
 
-def _run_isolated(argv: list, prefix: list | None = None) -> int:
+def _run_isolated(argv: list, prefix: list | None = None, fetched: dict | None = None) -> int:
     """Run this scan again with no network and return its exit code. Runs before egress.guard(): the guard
     blocks new processes. The child gets ISOLATED_ENV, so it does not start another one, and it installs
     its own guard. `prefix`: the isolation was already probed."""
@@ -663,6 +684,9 @@ def _run_isolated(argv: list, prefix: list | None = None) -> int:
             return prefix
     unavailable = UNAVAILABLE
     env = _child_env()
+    env.pop(FETCHED_ENV, None)  # only this run's fetch reaches the child, never a value from the shell
+    if fetched:
+        env[FETCHED_ENV] = json.dumps(fetched)
     try:  # -P: the cwd is not put on sys.path, so a folder named agenscan there is never imported
         child = subprocess.Popen([*prefix, sys.executable, "-P", "-m", "agenscan", *argv], env=env)
     except KeyboardInterrupt:
@@ -714,7 +738,8 @@ def _child_env() -> dict:
 
 
 # The options of the "Claude Compliance API fetch" group, and whether each takes a value (a test checks it).
-FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats": True, "--no-sessions": False}
+FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats": True, "--no-sessions": False,
+                      "--no": False}
 
 
 def _child_argv(argv: list, scan_parser: argparse.ArgumentParser, dump: str) -> list:
@@ -748,7 +773,9 @@ def _fetch_then_isolate(args, argv: list, scan_parser: argparse.ArgumentParser) 
     code = _scan_command(args, run, fetch_only=True)
     if code or not run.fetched:
         return code
-    code = _run_isolated(_child_argv(argv, scan_parser, run.fetched), prefix)
+    fetched = {"dump": run.fetched, "since_days": args.since_days, "max_chats": args.max_chats,
+               "no_sessions": bool(args.no_sessions)}
+    code = _run_isolated(_child_argv(argv, scan_parser, run.fetched), prefix, fetched)
     if code:
         _err(f"note: {run.fetched} stays and holds the fetched chats. Scan it again with "
              f"--claude-api-dump {run.fetched}.")
@@ -758,6 +785,17 @@ def _fetch_then_isolate(args, argv: list, scan_parser: argparse.ArgumentParser) 
 def _interrupted() -> int:
     print("interrupted: the report is not complete. Run the scan again.", file=sys.stderr)
     return 130
+
+
+def _parent_fetch() -> dict:
+    """In the isolated child: the fetch the parent made (FETCHED_ENV), else {}. Only for the report command."""
+    if not _is_isolated_child():
+        return {}
+    try:
+        fetch = json.loads(os.environ.get(FETCHED_ENV) or "{}")
+    except ValueError:
+        return {}
+    return fetch if isinstance(fetch, dict) and isinstance(fetch.get("dump"), str) else {}
 
 
 def _is_isolated_child() -> bool:
@@ -825,8 +863,11 @@ def main(argv=None) -> int:
     if args.command == "scan" and args.isolate:
         if not _is_isolated_child():
             if args.fetch_claude:
-                return _fetch_then_isolate(args, argv, parser.scan_parser)
-            return _run_isolated(argv)
+                code = _fetch_then_isolate(args, argv, parser.scan_parser)
+            else:
+                code = _run_isolated(argv)
+            _open_report(args, code)  # here, in the parent: the isolated child cannot start a browser
+            return code
         if not _isolated_ok():
             _err(UNAVAILABLE)
             return 2
@@ -836,8 +877,74 @@ def main(argv=None) -> int:
         if code and run.fetched:  # the fetch ended; a later step failed
             _err(f"note: {run.fetched} stays and holds the fetched chats. Scan it again with "
                  f"--claude-api-dump {run.fetched}.")
+        if not args.isolate:  # with --isolate the parent opens it
+            _open_report(args, code)
         return code
     return _other_command(args)
+
+
+OPEN_WAIT = 5  # seconds to wait for the opener's exit status
+
+
+def _opener(path: str):
+    """The command that opens `path` in the default browser, or None when there is no desktop to open it on.
+    Not the webbrowser module: on a Linux server it can start a text browser inside this terminal."""
+    if sys.platform == "darwin":
+        return ["open", path]
+    if sys.platform.startswith("linux") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        tool = shutil.which("xdg-open")
+        return [tool, path] if tool else None
+    return None
+
+
+def _open_report(args, code: int) -> None:
+    """See _launch_report. A Ctrl-C at any point while the report opens never fails the finished scan."""
+    try:
+        _launch_report(args, code)
+    except KeyboardInterrupt:
+        path = os.path.abspath(os.path.join(getattr(args, "out", "."), "report.html"))
+        _err(f"note: the report may still be opening. If not, open {path} in a browser.")
+
+
+def _launch_report(args, code: int) -> None:
+    """After a scan that ended with exit 0, open report.html. Only in an interactive terminal (not in CI, a
+    pipe or `docker run` without -t), never with --no-open. Runs after the egress guard has ended: the guard
+    blocks new processes. A failure to open is a note, never an error: the report is written."""
+    if code != 0 or getattr(args, "no_open", False) or os.environ.get("CI"):
+        return
+    if not (sys.stdout.isatty() and sys.stderr.isatty()):
+        return
+    path = os.path.abspath(os.path.join(args.out, "report.html"))
+    if not os.path.isfile(path):
+        return
+    note = f"note: cannot open the report. Open {path} in a browser."
+    if sys.platform == "win32":
+        try:
+            getattr(os, "startfile")(path)  # Windows only: the default browser
+        except OSError:
+            _err(note)
+            return
+    else:
+        cmd = _opener(path)
+        if cmd is None:
+            return
+        try:
+            # Its own session: a Ctrl-C here, or closing the terminal later, does not stop the browser.
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            _err(note)
+            return
+        try:
+            # open and xdg-open hand the file to the browser and exit; a non-zero exit is a failed open.
+            if proc.wait(timeout=OPEN_WAIT) != 0:
+                _err(note)
+                return
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Still running (the browser in the foreground), or Ctrl-C: not checked. The scan stays exit 0.
+            _err(f"note: the report may still be opening. If not, open {path} in a browser.")
+            return
+    print(f"opened {path}", file=sys.stderr)
 
 
 def _scan_command(args, run: _Run, fetch_only: bool = False) -> int:

@@ -1,19 +1,11 @@
-"""Agen.co brand for the report: the logo, the fonts and the Agen.co modules that close each gap.
+"""The Agen.co modules that close each gap, and the Agen.co site.
 
-The report is one self-contained file. The logo and the fonts go inline. A
-font file that is not in `agenscan/brand` is skipped: the report then uses
-system fonts.
+`remediation.build_plan` names the modules of each category in findings.json (`plan[].module`).
+The HTML report names no product: it shows the type of control (see `report.PREVENT`).
 """
 from __future__ import annotations
 
-import base64
-import os
-import re
-
-HERE = os.path.join(os.path.dirname(__file__), "brand")
 SITE = "https://agen.co"
-FONTS = (("PP Neue Machina", 300, "PPNeueMachina-Light.woff2"), ("PP Neue Machina", 400, "PPNeueMachina-Regular.woff2"),
-         ("PP Neue Montreal", 400, "PPNeueMontreal-Book.woff2"), ("PP Neue Montreal", 500, "PPNeueMontreal-Medium.woff2"))
 
 # The Agen.co modules. `gap` says what the scan saw; `does` says what the module does about it.
 MODULES = {
@@ -56,26 +48,3 @@ CATEGORY_MODULES = {
 def module_names(keys) -> str:
     return ", ".join(MODULES[k]["name"] for k in keys)
 
-
-def logo() -> str:
-    """The logo as inline SVG, or the name as text when the file is missing."""
-    try:
-        with open(os.path.join(HERE, "logo.svg"), encoding="utf-8") as fh:
-            svg = fh.read()
-    except OSError:
-        return "<b>Agen.co</b>"
-    svg = re.sub(r"<\?xml[^>]*\?>", "", svg)
-    return re.sub(r'<svg width="\d+" height="\d+"', '<svg class="logo" role="img" aria-label="Agen.co"', svg, count=1)
-
-
-def font_css() -> str:
-    out = []
-    for family, weight, name in FONTS:
-        try:
-            with open(os.path.join(HERE, name), "rb") as fh:
-                data = base64.b64encode(fh.read()).decode("ascii")
-        except OSError:
-            continue
-        out.append(f"@font-face{{font-family:'{family}';font-weight:{weight};font-display:swap;"
-                   f"src:url(data:font/woff2;base64,{data}) format('woff2')}}")
-    return "".join(out)

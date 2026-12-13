@@ -426,22 +426,22 @@ for another reason, the scan still stops with exit 4.
 
 ### The report
 
-`report.html` is one file with no script. The first view is for the CISO:
+`report.html` is one file with no script and no external request (system
+fonts only). It reads like scanner output on paper: light by default, dark when
+the system asks for it, and a light theme in print. From the top:
 
+- The scan command (each input by its file or folder name only) and a run log.
+- The finding counts by severity, as text tags (`[CRITICAL]`, `[HIGH]`, …).
 - A risk score from 0 to 100 and the four drivers behind it. The score is a
-  model of this tool, not a standard. The Coverage view shows how it is built.
-- "Do this first": the actions with the numbers of this organization.
+  model of this tool, not a standard. Coverage and method shows how it is built.
+- "Do this first": the actions with the numbers of this organization. Each one
+  has a fix for now and the type of control that prevents it. No product name.
 - Risk by category (all 10 categories, each with its state), findings by month,
   key findings, the users with the most risk and the most used connectors.
+- Findings (each finding by detector), Users, Connectors and internet hosts,
+  Remediation plan, Coverage and method.
 
-The report has the Agen.co brand. Each action shows a fix for now and the
-Agen.co module that prevents it (Browser Shield, Endpoint Shield, MCP Gateway,
-Discovery, AI Gateway, Threat Analyser). The mapping is in
-`agenscan/branding.py`. The fonts in `agenscan/brand` are licensed; see the
-README in that folder. Without them the report uses system fonts.
-
-Each number opens a drill-down view: Findings (each finding by detector),
-Users, Connectors and internet hosts, Plan, Coverage. A secret value that looks
+The vendor shows only as "by Agen.co" and one footer link to agen.co. A secret value that looks
 like a documentation placeholder, for example `xoxb-your-token`, is not counted.
 
 ### Forensic lab
@@ -604,8 +604,8 @@ so they do not add to the score. The code is `risk_score` in
 | `agenscan/egress.py` | The egress guard: blocks network and process calls during a scan |
 | `agenscan/analyze.py` | Findings, connectors, hosts, summaries, risk score |
 | `agenscan/remediation.py` | The fixed remediation playbook |
-| `agenscan/branding.py`, `agenscan/brand/` | Agen.co logo, fonts and the mapping from a finding to an Agen.co module |
-| `agenscan/report.py` | `report.html` (dashboard), `report.md`, `findings.json` |
+| `agenscan/branding.py` | The Agen.co site link and the mapping from a finding to an Agen.co module (`plan[].module` in findings.json) |
+| `agenscan/report.py` | `report.html`, `report.md`, `findings.json` |
 | `agenscan/forensic.py` | The forensic lab pages |
 | `agenscan/shape.py` | `inspect`: the shape of an export with no values |
 | `collector/` | Device collector for macOS, Linux (`collect.sh`) and Windows (`collect.ps1`), MCP inventory |
@@ -717,8 +717,5 @@ Rollback to 0.1: `git checkout v0.1.0 && docker compose build scan && docker com
 
 - **Visibility.** The repository is private. The licence is Apache-2.0.
 - **Name and home.** `AgenScan` / `agen-scan` are working names.
-- **Fonts.** PP Neue Machina and PP Neue Montreal are licensed. They are not in
-  the repository (`.gitignore`). Copy the four `.woff2` files into
-  `agenscan/brand` to get the brand fonts in the report.
 - **Risk score weights** and the **Agen.co module texts** in `agenscan/branding.py` need a product review.
 - **Not read yet:** the projects, memories, design chats and artifacts parts of the export.
