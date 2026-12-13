@@ -171,16 +171,17 @@ class ReportTest(Base):
         doc["forensic"] = True
         html = report.to_html(doc)
         cmd = html[html.index('<pre class="cmd"'):html.index("</pre>")]
-        self.assertIn("aria-label=\"Command that produced this report, paths not shown: agen-scan scan --claude-export "
+        self.assertIn("aria-label=\"Command that produced this report, quoted for a POSIX shell, paths not shown: agen-scan scan --claude-export "
                       "claude-export.zip --chatgpt-export &#x27;input 1&#x27; --device-bundles lee/bundles "
                       "--forensic\"", cmd)
         self.assertIn('<span class="flag">--claude-export</span> claude-export.zip', cmd)
+        self.assertIn("Quoted for a POSIX shell (macOS, Linux, WSL). In Windows Command Prompt, use double quotes.", html)
         self.assertNotIn("--out", cmd)
         self.assertIn("[info]</span> input: Claude organization data export (claude-export.zip)", html)
         for inputs in ([], ["export"]):
             doc["inputs"], doc["forensic"] = inputs, False
             html = report.to_html(doc)
-            self.assertIn("Command that produced this report, paths not shown: agen-scan scan\"", html)
+            self.assertIn("Command that produced this report, quoted for a POSIX shell, paths not shown: agen-scan scan\"", html)
 
     def test_command_line_shows_the_options_that_change_the_result(self):
         doc = self.doc()

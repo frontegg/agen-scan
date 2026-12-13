@@ -50,6 +50,7 @@ header{border-bottom:1px solid var(--rule)}
 .meta strong{color:var(--ink)}
 .cmd{margin:0 0 18px;padding:12px 14px;background:var(--mark);border-left:3px solid var(--ink);font:inherit;font-size:14px;
 white-space:pre-wrap;word-break:break-word}
+.cmdnote{margin:-12px 0 18px;font-size:13px;color:var(--ink2)}
 .ps{color:var(--ink2);user-select:none}
 .flag{color:var(--accent)}
 nav{border-top:1px dashed var(--rule)}
@@ -624,7 +625,8 @@ def to_html(doc: dict) -> str:
 <div class="sheet">
 <header class="pad">
 <div class="meta"><span><strong>AgenScan</strong> {_e(version)} · by Agen.co</span><span>run {_e(date)}</span></div>
-<pre class="cmd" aria-label="Command that produced this report, paths not shown: {_e(cmd_text)}"><span class="ps" aria-hidden="true">$ </span>{cmd_html}</pre>
+<pre class="cmd" aria-label="Command that produced this report, quoted for a POSIX shell, paths not shown: {_e(cmd_text)}"><span class="ps" aria-hidden="true">$ </span>{cmd_html}</pre>
+<p class="cmdnote">Quoted for a POSIX shell (macOS, Linux, WSL). In Windows Command Prompt, use double quotes.</p>
 <nav aria-label="Report sections"><ul>{nav_html}</ul></nav>
 </header>
 <main id="main" class="pad">
