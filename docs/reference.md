@@ -151,9 +151,9 @@ agen-scan scan --claude-api-dump ./input/claude-api --out ./report
 
 ### agen-scan inspect
 
-Print the shape of a Claude export: file names, key names, types and counts. It
-prints no value. It prints the input file name and member file names, so
-redact names in them before you attach the output to a bug report. It reads a
+Print the shape of a Claude export: file names, key names, types, counts and
+some values. Before you attach the output to a bug report, reproduce with
+synthetic data if you can, or redact names and values in the whole output. It reads a
 Claude export only, not a ChatGPT export, an API dump folder or bundles. An
 input it cannot read gives exit 2.
 
@@ -217,10 +217,11 @@ it again.
   As root on Linux, `/root` is not collected (only `/Users/*` and `/home/*`).
 - macOS and Linux: every bundle is mode 0600, and one that root wrote is owned
   by root. Copy it with `sudo` and `chown` it to the user that runs the scan.
-- Windows scan computer: a copied bundle gets the permissions of the folder it
-  goes to. Before you copy, limit `input` and `report` to you and Administrators
-  (the `icacls` loop in the README, Device collector step 2), and check that
-  `icacls` prints "Successfully processed 1 files" for each folder.
+- Scan computer: a copied bundle gets the permissions of the folder it goes to.
+  Before you copy, limit the folder: on macOS and Linux `install -d -m 700
+  input/bundles`; on Windows `icacls input, report /inheritance:r /grant:r`
+  for SYSTEM, Administrators and you, with `/T` (README, Device collector
+  step 2). Check that `icacls` reports no failed file.
 - Windows: `collect.ps1` sets no permissions. A folder that SYSTEM makes under
   `C:\` gets the default permissions, and every local user can read it. Make
   the output folder first with access for SYSTEM and Administrators only

@@ -308,19 +308,18 @@ On the scan computer (own-user run: `BUNDLES=$HOME/agen-scan-bundles`, no `sudo`
 
 ```sh
 BUNDLES=/var/db/agen-scan-bundles   # Linux: /var/lib/agen-scan-bundles
-mkdir -p input/bundles report
-sudo find "$BUNDLES" -name '*.tar.gz' -exec cp {} input/bundles/ \;
-sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz
+mkdir -p input report && install -d -m 700 input/bundles   # only you can open the folder
+sudo sh -c 'cp "$1"/*.tar.gz input/bundles/' sh "$BUNDLES" &&   # stops on a failed copy
+  sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz
 ```
 
 ```powershell
 # PowerShell as administrator
 $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
-mkdir -Force input/bundles, report
-foreach ($d in 'input', 'report') {   # you and Administrators only; check it prints "Successfully processed 1 files"
-  icacls $d /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F"
-}
-Copy-Item "$BUNDLES\*.tar.gz" input/bundles/
+mkdir -Force input/bundles, report | Out-Null
+# input and report (and all in them): SYSTEM, Administrators and you only. Check that icacls fails no file.
+icacls input, report /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" /T
+Copy-Item "$BUNDLES\*.tar.gz" input/bundles/ -ErrorAction Stop   # stops on a failed copy
 ```
 
 Keep one bundle for each user on each device: the scan counts every bundle.

@@ -39,7 +39,7 @@ Every exit code is in [reference.md](reference.md#exit-codes).
 | `Cannot connect to the Docker daemon`, or `docker: command not found` | Docker is not running, or not installed | Start Docker Desktop (or `sudo systemctl start docker`), or install Docker |
 | Windows: `python` opens the Microsoft Store | Python is not installed; Windows has a stub | Install Python 3.8 or later from python.org (tick "Add to PATH"), then open a new terminal |
 | `docker compose pull` stops with `manifest unknown` for `frontegg/agen-scan:latest` | `latest` does not exist before 1.0.0, and `AGEN_SCAN_IMAGE` is not set | `export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0-rc1` |
-| `Permission denied` on `input/bundles`, or `cp: … No such file or directory` for the bundle glob | On macOS and Linux every bundle is mode 0600, and one that root wrote is owned by root in a root-only folder; or `input/bundles` does not exist | `mkdir -p input/bundles`, then `sudo find <out> -name '*.tar.gz' -exec cp {} input/bundles/ \;` and `sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz` |
+| `Permission denied` on `input/bundles`, or `cp: … No such file or directory` for the bundle glob | On macOS and Linux every bundle is mode 0600, and one that root wrote is owned by root in a root-only folder; or `input/bundles` does not exist | `install -d -m 700 input/bundles`, then `sudo sh -c 'cp "$1"/*.tar.gz input/bundles/' sh <out> &&` `sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz` |
 | `Permission denied` on `/report` (Linux) | The container user cannot write the report folder | Add `--user "$(id -u):$(id -g)"`. For Compose: `export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)`. |
 | You cannot open the report files (Linux) | They belong to uid 10001 (no `--user`) | `sudo chown -R "$(id -u):$(id -g)" report` |
 | `Permission denied` on Fedora or RHEL | SELinux labels | Add `:z` to each volume, for example `-v "$PWD/input:/input:ro,z"` |
@@ -90,8 +90,8 @@ Open an issue at https://github.com/frontegg/agen-scan/issues with the bug repor
 2. How you ran it: Docker (with the image tag or digest) or an install without Docker.
    Your OS and CPU (`uname -sm`, or Windows and its version).
 3. The command line, with your folder names replaced.
-4. The exit code and the error lines.
-5. For an input error with a Claude export: the output of `inspect` (`agen-scan inspect <path>`, or the Docker form above). Redact names in the file names first.
+4. The exit code and the error lines. Redact paths and values in them.
+5. For an input error with a Claude export: the output of `inspect` (`agen-scan inspect <path>`, or the Docker form above). Reproduce with synthetic data if you can, or redact names and values in the whole output.
 6. For a model problem: the `model` block of `findings.json`.
 
 Security problems go to private vulnerability reporting, not to an issue: see
