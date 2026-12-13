@@ -234,12 +234,30 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
     # call and the result together; the connector table and the connector of each finding follow it.
     uses: dict = {}
     anon = itertools.count()
-    finding_uses: dict = defaultdict(Counter)  # finding key -> Counter(use key -> hits)
+    # finding key -> {use key or None: [hits, tool name, time of the first hit]}, in the order of the hits
+    finding_uses: dict = defaultdict(dict)
+
+    def count_use(conn: str, user: str, when: str, short: str, server: str, external: bool) -> None:
+        entry = connectors[conn]
+        _seen(entry, user, when)
+        entry["tools"][short] += 1
+        entry["server"] = entry["server"] or server
+        entry["external"] = entry["external"] or external
+
+    def fixed(conn: str) -> tuple:
+        """A use key whose connector cannot change (nothing to count at the end)."""
+        key = ("fixed", conn)
+        uses.setdefault(key, {"fixed": True, "conn": conn, "explicit": True, "named": ""})
+        return key
 
     def call_use(rec: Record, user: str) -> tuple:
-        key = (rec.source, rec.conversation_id, rec.tool_use_id) if rec.tool_use_id else ("call", next(anon))
+        if not rec.tool_use_id:  # no result can name another connector: count it now, keep nothing per call
+            conn = connector_of(rec)
+            count_use(conn, user, rec.timestamp, short_tool(rec), host_of(rec.server_url), _external(rec))
+            return fixed(conn)
+        key = (rec.source, rec.conversation_id, rec.tool_use_id)
         early = uses.get(key)
-        if early is not None and early["call"]:
+        if early is not None and early.get("call"):
             key = ("call", next(anon))  # the same id again: another use
             early = None
         uses[key] = {"call": True, "name": rec.tool_name, "short": short_tool(rec), "user": user,
@@ -252,15 +270,17 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         """The use of a tool result, or None. A result whose call is not in the input is a use of its own."""
         key = (rec.source, rec.conversation_id, rec.tool_use_id) if rec.tool_use_id else None
         u = uses.get(key) if key else None
-        if u is not None:
-            u["named"] = u["named"] or rec.connector
+        derived = connector_of(rec) if rec.tool_name else ""
+        named = rec.connector or (derived if derived and derived not in BUILT_IN_BUCKETS else "")
+        if u is not None and not u.get("fixed"):
+            u["named"] = u["named"] or named
             u["server"] = u["server"] or host_of(rec.server_url)
             u["external"] = u["external"] or _external(rec)
             return key
-        derived = connector_of(rec) if rec.tool_name else ""
-        named = rec.connector or (derived if derived and derived not in BUILT_IN_BUCKETS else "")
         if not named:
-            return None
+            # A result of a built-in tool with no call id (a ChatGPT export, for example): its findings go to
+            # the tool's bucket, and the call already counted the use.
+            return fixed(derived) if derived else None
         key = key or ("result", next(anon))
         uses[key] = {"call": False, "name": rec.tool_name, "short": short_tool(rec) or "(result only)", "user": user,
                      "when": rec.timestamp, "conn": named, "explicit": True, "named": "",
@@ -314,11 +334,11 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
             continue  # assistant output is not data that the organization sent
         if rec.role != TOOL_CALL and (rec.tool_name or rec.tool_use_id or rec.connector):
             use_key = result_use(rec, user)
-        tool_name = uses[use_key]["name"] if use_key else rec.tool_name
+        tool_name = (uses[use_key].get("name") if use_key else "") or rec.tool_name
         for m in scanner.scan(rec.text):
             fkey = (rec.source, rec.conversation_id, rec.role, m.rule_id, m.value_hash)
-            if use_key:
-                finding_uses[fkey][use_key] += 1
+            hit = finding_uses[fkey].setdefault(use_key, [0, tool_name, rec.timestamp])
+            hit[0] += 1
             f = findings.get(fkey)
             if f:
                 f.count += 1
@@ -361,25 +381,23 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         return u["conn"] if u["explicit"] or not u["named"] else u["named"]
 
     for u in uses.values():
-        entry = connectors[final(u)]
-        _seen(entry, u["user"], u["when"])
-        entry["tools"][u["short"]] += 1
-        entry["server"] = entry["server"] or u["server"]
-        entry["external"] = entry["external"] or u["external"]
+        if not u.get("fixed"):
+            count_use(final(u), u["user"], u["when"], u["short"], u["server"], u["external"])
     split: list = []
     for fkey, f in findings.items():
         hits = finding_uses.get(fkey)
-        if not hits:
+        if not hits or set(hits) == {None}:
             split.append(f)
             continue
-        by_conn: Counter = Counter()
-        for k, n in hits.items():
-            by_conn[final(uses[k])] += n
-        rest = f.count - sum(by_conn.values())  # hits in records with no tool use
-        if rest > 0:
-            by_conn[""] += rest
-        # One finding per connector: the same value in the tool data of two connectors is two findings.
-        split += [replace(f, connector=conn, count=n) for conn, n in by_conn.items()]
+        # One finding per connector: the same value in the tool data of two connectors is two findings. Each
+        # copy keeps the tool and the time of its own first hit.
+        by_conn: dict = {}
+        for k, (n, tool, when) in hits.items():
+            conn = final(uses[k]) if k is not None else ""
+            first = by_conn.setdefault(conn, [0, tool, when])
+            first[0] += n
+        split += [replace(f, connector=conn, count=n, tool_name=tool, timestamp=when)
+                  for conn, (n, tool, when) in by_conn.items()]
     ordered = sorted(split, key=finding_sort_key)
     def flat(table: dict) -> dict:
         return {k: {**v, "users": sorted(v["users"]), "tools": dict(v["tools"].most_common(8))}

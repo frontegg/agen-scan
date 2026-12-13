@@ -313,6 +313,41 @@ class ReportTest(Base):
         self.assertEqual(list(result.connectors), ["Jira"])
         self.assertEqual(result.connectors["Jira"]["calls"], 2)
 
+    def test_a_split_finding_keeps_its_own_tool_and_date(self):
+        C, R = TOOL_CALL, TOOL_RESULT
+        recs = [Record("claude_code", "u@x", "c1", C, "{}", tool_name="mcp__github__get", tool_use_id="a"),
+                Record("claude_code", "u@x", "c1", R, f"t {fx.GH_TOKEN}", tool_use_id="a",
+                       timestamp="2026-09-01T00:00:00Z"),
+                Record("claude_code", "u@x", "c1", C, "{}", tool_name="mcp__jira__get", tool_use_id="b"),
+                Record("claude_code", "u@x", "c1", R, f"t {fx.GH_TOKEN}", tool_use_id="b",
+                       timestamp="2026-10-01T00:00:00Z")]
+        got = sorted((f.connector, f.tool_name, f.timestamp[:7]) for f in analyze(recs).findings)
+        self.assertEqual(got, [("github", "mcp__github__get", "2026-09"), ("jira", "mcp__jira__get", "2026-10")])
+
+    def test_a_call_with_no_id_is_counted_at_once(self):
+        recs = [Record("codex", "u@x", "s", TOOL_CALL, f"{{\"k\": \"{fx.GH_TOKEN}\"}}", tool_name="shell")
+                for _ in range(3)]
+        result = analyze(recs)
+        self.assertEqual(result.connectors["Codex built-in tools"]["calls"], 3)
+        self.assertEqual([f.connector for f in result.findings], ["Codex built-in tools"])
+
+    def test_a_matched_result_named_by_its_server_prefix(self):
+        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
+                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="mcp__mcp.jira.example__search",
+                       server_url="https://mcp.jira.example", tool_use_id="x")]
+        result = analyze(recs)
+        self.assertEqual(list(result.connectors), ["mcp.jira.example"])
+        self.assertTrue(result.connectors["mcp.jira.example"]["external"])
+        self.assertEqual([f.connector for f in result.findings], ["mcp.jira.example"])
+
+    def test_a_built_in_result_with_no_id_joins_its_bucket(self):
+        recs = [Record("chatgpt_export", "u@x", "c", TOOL_CALL, "print(1)", tool_name="python"),
+                Record("chatgpt_export", "u@x", "c", TOOL_RESULT, f"out {fx.GH_TOKEN}", tool_name="python")]
+        result = analyze(recs)
+        self.assertEqual(result.connectors["ChatGPT built-in tools"]["calls"], 1)  # no second call
+        self.assertEqual([f.connector for f in result.findings], ["ChatGPT built-in tools"])
+        self.assertNotIn("No finding in its tool data.", report.to_html(report.build(result, {}, [])))
+
     def test_codex_default_namespace_stays_built_in(self):
         extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
                                                        "call_id": "k9", "arguments": "{}"}}]
