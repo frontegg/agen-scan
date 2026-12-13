@@ -57,7 +57,7 @@ Every exit code is in [reference.md](reference.md#exit-codes).
 | `<path>: not a folder and not a tar file` (exit 2) | `--device-bundles` got a file that is not a `.tar.gz` | Give the folder of bundles, for example `/input/bundles` |
 | `<path>: no device bundle found (expected *.tar.gz or a folder with manifest.json)` (exit 2) | The bundle folder is empty, or the copy failed | Copy the bundles again (see the README, Device collector step 2) |
 | `<path>: N bundles found, 0 records parsed: {…}` (exit 2) | No transcript line in the bundles could be read. `{…}` counts the unknown line types, no values. | Report it with that line and `agen-scan --version` |
-| `… The export format is not known.` or `… The export format is not known: {…}` (exit 2) | An export shape that the reader does not know. The `{…}` part lists the unknown keys and counts, no values. | Claude export: run `inspect` and attach its output to an issue. It has no values. Docker: `docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export`. `inspect` reads a Claude export only. ChatGPT export: attach the full error line and the top-level file names in the ZIP (`unzip -l <file>.zip`, names only). |
+| `… The export format is not known.` or `… The export format is not known: {…}` (exit 2) | An export shape that the reader does not know. The `{…}` part lists the unknown keys and counts, no values. | Claude export: run `inspect` and attach its output to an issue. It has no values, but it shows the input file name and member file names: redact names before you post. Docker: `docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export`. `inspect` reads a Claude export only. ChatGPT export: attach the full error line and the top-level file names in the ZIP (`unzip -l <file>.zip`, names only). |
 | Exit 2 with a usage message | A missing input, a path that does not exist, or a bad option | Read the message: it names the option. `agen-scan scan --help` lists them all. |
 | `error: out of memory while …` (exit 2) | The readers load the whole export | Use a computer with more RAM, or give Docker more memory |
 | `error: cannot write to the report folder …` | The folder is read-only or is a file | Use another `--out` folder |
@@ -91,7 +91,7 @@ Open an issue at https://github.com/frontegg/agen-scan/issues with the bug repor
    Your OS and CPU (`uname -sm`, or Windows and its version).
 3. The command line, with your folder names replaced.
 4. The exit code and the error lines.
-5. For an input error with a Claude export: the output of `inspect` (`agen-scan inspect <path>`, or the Docker form above).
+5. For an input error with a Claude export: the output of `inspect` (`agen-scan inspect <path>`, or the Docker form above). Redact names in the file names first.
 6. For a model problem: the `model` block of `findings.json`.
 
 Security problems go to private vulnerability reporting, not to an issue: see

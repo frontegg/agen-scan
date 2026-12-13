@@ -453,8 +453,9 @@ jobs:
       - name: Get the input
         run: ./get-input.sh input            # your own step: put the export in ./input/export
       - name: Scan with no network
+        id: scan
         run: |
-          mkdir -p input report
+          rm -rf report && mkdir -p input report   # a fresh report folder: never upload an earlier run
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
             -v "$PWD/input:/input:ro" -v "$PWD/report:/report" \
@@ -463,7 +464,7 @@ jobs:
       - name: Fail on critical findings
         run: test "$(jq '[.findings[] | select(.severity == "critical")] | length' report/findings.json)" -eq 0
       - name: Keep findings.json only
-        if: always()
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}   # only this run's report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agen-scan-findings
@@ -471,7 +472,7 @@ jobs:
           retention-days: 7
 ```
 
-Upload `findings.json` only. Never upload the input or `forensic/`. Everyone
+Upload `findings.json` only, and only when this run's scan succeeded. `rm -rf report` stops a self-hosted runner from uploading a report of an earlier run. Never upload the input or `forensic/`. Everyone
 with read access to the repository can download an artifact:
 `--pseudonymize-users` keeps user names and emails out of it, and
 `retention-days: 7` deletes it soon. Pin each action by commit SHA, as above.

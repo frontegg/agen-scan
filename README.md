@@ -104,7 +104,7 @@ function agen_scan_docker {
 }
 ```
 
-**2. Make the folders** and put the data of your source in `./input` (see [Pick your data source](#pick-your-data-source)):
+**2. Make a new empty folder for the scan**, `cd` into it, make the folders below and put the data of your source in `./input` (see [Pick your data source](#pick-your-data-source)):
 
 ```sh
 mkdir -p input report          # PowerShell: mkdir -Force input, report
@@ -169,8 +169,9 @@ organization.
 Then an Owner makes a Compliance Access Key in claude.ai, at **Organization settings > API >
 Create key** (with Centralized Management: admin.claude.com > API keys).
 
-- Select every read permission the form offers (the fetch only reads).
-  Without the user list, it still works and the report shows user IDs.
+- Give read access to the data the fetch reads: chats and their messages,
+  organizations and their users, and sessions (not with `--no-sessions`). It
+  does not need Activity Feed access. Without the user list, the report shows user IDs.
 - The API can cover several organizations under a parent. Do not also scan an
   export of an organization the key covers.
 - Use a Compliance Access Key from claude.ai. A Claude Console Admin API key
@@ -316,6 +317,7 @@ sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz
 # PowerShell as administrator
 $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 mkdir -Force input/bundles, report
+icacls input\bundles /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"   # you and Administrators only
 Copy-Item "$BUNDLES\*.tar.gz" input/bundles/
 ```
 
@@ -366,7 +368,7 @@ A matched value never goes into the report. It shows a mask, for example
 9-digit ID shows 4 digits. Every count is a link to the findings behind it. The
 report has no script and makes no external request.
 
-Complete coverage = exit 0, `0 unrecognized items` on every `read` line, no `note:` lines from
+Complete coverage = all parts of a multi-part Claude export are in `input/export` (the scan reads only the parts it finds), exit 0, `0 unrecognized items` on every `read` line, no `note:` lines from
 the fetch or the readers, and no "The input has limits" items other than the expected ones for
 device bundles (`the bundle covers the last N days only.`, and `MCP inventory skipped: windows.` or
 `MCP inventory skipped: no python3.` for a Windows or no-python3 bundle). How to check: [the result](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md#check-that-the-result-is-right), [the scan stays offline](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md#check-that-the-scan-stays-on-this-computer).
@@ -375,7 +377,7 @@ Each part of the report, the 10 categories and the risk score: [docs/output.md](
 
 ## Clean up after the scan
 
-The input holds prompt text. Delete it when the report is done:
+The input holds prompt text. Delete it when the report is done. Run this in the dedicated scan folder of [Quick start](#quick-start), so it removes only files made for this scan:
 
 ```sh
 rm -rf input demo report/forensic    # run from the folder that holds input/
@@ -420,7 +422,7 @@ agen-scan scan --claude-export ./input/export --out ./report
 | `Permission denied` on `report` or `input/bundles` (Linux) | `sudo chown -R "$(id -u):$(id -g)" report input` |
 | `error: HTTP 401` or `HTTP 403` (`fetch-claude` exit 3) | Use a Compliance Access Key from claude.ai with read access to chats. Give the `request-id` to Anthropic support. |
 | Exit 137, or `error: out of memory …` | Give Docker 6 GB or more, or scan fewer inputs at a time |
-| `… The export format is not known` (exit 2) | Run `agen_scan_docker inspect /input/export` and attach its output (no values) to an issue. `inspect` reads a Claude export only. For ChatGPT, attach the error line and the `unzip -l` file names. |
+| `… The export format is not known` (exit 2) | Run `agen_scan_docker inspect /input/export` and attach its output (no values; redact names in its file names) to an issue. `inspect` reads a Claude export only. For ChatGPT, attach the error line and the `unzip -l` file names. |
 | `error: <class> in <module>. This is a bug: …` (exit 1) | Report it with that line and `--version`. |
 | `error: <event> from <module> was blocked during the scan.` (exit 4) | Report it with that line. `--model off` scans with the rules only. |
 
