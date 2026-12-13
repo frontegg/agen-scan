@@ -286,7 +286,7 @@ sudo sh collect.sh --out "$BUNDLES" --days 30
 ```
 
 Each user with data gets `agen-scan-<host>-<user>-<UTC time>.tar.gz`. The script prints `wrote <bundle> (N files, mcp inventory: collected)`
-on macOS and Linux, and `wrote <bundle> (N files)` on Windows. The Windows script does not check the `tar` exit code: check that each bundle exists and is not 0 bytes. For your own user only, without root: `sh collect.sh --out "$HOME/agen-scan-bundles" --days 30`.
+on macOS and Linux, and `wrote <bundle> (N files)` on Windows. The Windows script does not check the `tar` exit code: run `tar -tzf <bundle>` on each bundle, and make a new one if it prints an error. For your own user only, without root: `sh collect.sh --out "$HOME/agen-scan-bundles" --days 30`.
 
 Windows (PowerShell as administrator; the script sets no permissions, so make
 the folder first for SYSTEM and Administrators only):
@@ -319,10 +319,10 @@ $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 mkdir -Force input/bundles, report | Out-Null
 # input and report (and all in them): SYSTEM, Administrators and you only. Check that icacls fails no file.
 icacls input, report /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" /T
-Get-ChildItem $BUNDLES -Recurse -File -Filter *.tar.gz | Copy-Item -Destination input/bundles/ -ErrorAction Stop   # every subfolder; stops on a failed copy
+Get-ChildItem $BUNDLES -Recurse -File -Filter *.tar.gz -ErrorAction Stop | Copy-Item -Destination input/bundles/ -ErrorAction Stop   # every subfolder; stops on a failed copy
 ```
 
-Keep one bundle for each user on each device: the scan counts every bundle. The scan reads only the top level of `input/bundles`, so the copy puts every bundle there.
+Keep one bundle for each user on each device: the scan counts every bundle, also an old one in a subfolder. The scan reads only the top level of `input/bundles`, so the copy puts every bundle there. If the copy prints an error, do not scan: fix it and copy again.
 
 **Step 3: scan.**
 
