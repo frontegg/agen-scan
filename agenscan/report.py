@@ -601,6 +601,9 @@ def to_html(doc: dict) -> str:
     def cut(total: int, what: str) -> str:
         return f"<p>{_num(total - ROWS)} more {what} are in findings.json.</p>" if total > ROWS else ""
 
+    def only_json(n: int, whose: str) -> str:
+        return f"<p>{_num(n)} findings {whose} are only in findings.json.</p>" if n > 0 else ""
+
     def worst(fs: list) -> str:
         return min((f["severity"] for f in fs), key=lambda x: sev_rank.get(x, 9), default="")
 
@@ -657,7 +660,8 @@ def to_html(doc: dict) -> str:
     user_detail = "".join(
         detail(user_ids[k], f'{_e(k)} · {_num(v["findings"])} findings · {_num(v["critical"])} critical · '
                             f'{_num(v["high"])} high',
-               by_detector(user_groups.get(k, [])) + by_conversation(user_groups.get(k, [])), "users")
+               (by_detector(user_groups[k]) + by_conversation(user_groups[k]) if k in user_groups else "")
+               + only_json(v["findings"] - len(user_groups.get(k, [])), "of this user"), "users")
         for k, v in s["by_user"].items())
     conv_groups = group(shown_findings, lambda f: (f["source"], f["conversation_id"]))
     conv_rows_html = []

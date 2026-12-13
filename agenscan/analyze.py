@@ -274,10 +274,13 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
                     progress(user_records, total)
         if rec.role not in OUTBOUND_ROLES:
             continue  # assistant output is not data that the organization sent
-        if rec.tool_name:
+        call = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id)) if rec.tool_use_id else None
+        if call and rec.role != TOOL_CALL:  # a tool result: its call names the tool and the connector best
+            tool_name, connector = call
+        elif rec.tool_name:
             tool_name, connector = rec.tool_name, connector_of(rec)
-        else:  # a tool result tied to its call by id only
-            tool_name, connector = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id), ("", ""))
+        else:
+            tool_name, connector = "", ""
         for m in scanner.scan(rec.text):
             # One finding per connector: the same value in the tool data of two connectors is two findings.
             fkey = (rec.source, rec.conversation_id, rec.role, m.rule_id, m.value_hash, connector)

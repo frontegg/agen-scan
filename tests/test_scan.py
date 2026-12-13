@@ -218,7 +218,39 @@ class ReportTest(Base):
         result = analyze(self.records(), hash_key=KEY)
         result.findings = findings
         page = report.to_html(report.build(result, {}, []))
-        self.assertIn("5 more findings are in findings.json.", page)
+        cv1 = re.search(r'id="cv-1">(.*?)</details>', page, re.S).group(1)
+        self.assertEqual(cv1.count("<tr>") - 1, report.ROWS)
+        self.assertIn("5 more findings are in findings.json.", cv1)
+        result.findings = [_finding(conversation_id=f"c{i}", user=f"u{i}@x", value_hash=f"h{i}")
+                           for i in range(report.ROWS + 3)]
+        sev = re.search(r'id="sev-critical">(.*?)</details>',
+                        report.to_html(report.build(result, {}, [])), re.S).group(1)
+        self.assertIn("3 more users are in findings.json.", sev)
+        self.assertIn("3 more conversations are in findings.json.", sev)
+
+    def test_codex_output_belongs_to_its_call(self):
+        records = [r for r in self.records() if r.source == "codex" and r.tool_use_id]
+        self.assertEqual([(r.role, r.tool_use_id) for r in records], [(TOOL_CALL, "k1"), (TOOL_RESULT, "k1")])
+        recs = [Record("codex", "u@x", "s", TOOL_CALL, "{}", tool_name="shell", tool_use_id="k1"),
+                Record("codex", "u@x", "s", TOOL_RESULT, f"out {fx.GH_TOKEN}", tool_use_id="k1")]
+        f = analyze(recs).findings[0]
+        self.assertEqual((f.tool_name, f.connector), ("shell", "Codex built-in tools"))
+
+    def test_a_named_result_takes_the_connector_of_its_call(self):
+        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search_tickets", connector="Jira",
+                       tool_use_id="x"),
+                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search_tickets",
+                       tool_use_id="x")]
+        f = analyze(recs).findings[0]
+        self.assertEqual(f.connector, "Jira")
+        page = report.to_html(report.build(analyze(recs), {}, []))
+        self.assertNotIn("No finding in its tool data.", page)
+
+    def test_a_user_with_only_omitted_findings_says_so(self):
+        page = report.to_html(report.build(analyze(self.records()), {}, [], max_findings=0))
+        u1 = re.search(r'id="u-1">(.*?)</details>', page, re.S).group(1)
+        self.assertRegex(u1, r"\d+ findings of this user are only in findings.json.")
+        self.assertNotIn("None found.", u1)
 
     def test_drill_down_links_need_a_shown_finding(self):
         doc = report.build(analyze(self.records()), {}, [], max_findings=0)

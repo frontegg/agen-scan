@@ -76,9 +76,9 @@ def device_bundle(tmp, truncated=False):
             "type": "message", "role": "user", "content": [{"type": "input_text", "text": f"use {GH_TOKEN}"}]}},
         {"type": "response_item", "payload": {"type": "message", "role": "developer",
                                               "content": [{"type": "input_text", "text": "sys"}]}},
-        {"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+        {"type": "response_item", "payload": {"type": "function_call", "name": "shell", "call_id": "k1",
                                               "arguments": "{\"cmd\":\"ls\"}"}},
-        {"type": "response_item", "payload": {"type": "function_call_output", "output": "a b"}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "k1", "output": "a b"}},
         {"type": "event_msg", "payload": {"type": "task_complete"}},
     ]
     # An older or edited collector could leave a key in a URL path or in args. The reader cuts it.
