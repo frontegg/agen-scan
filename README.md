@@ -31,8 +31,7 @@ see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1
 
 - [Try it with demo data (about 2 minutes)](#try-it-with-demo-data-about-2-minutes)
 - [Quick start](#quick-start)
-- [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#compliance-api),
-  [ChatGPT export](#chatgpt-export), [Device collector](#device-collector)
+- [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#compliance-api), [ChatGPT export](#chatgpt-export), [Device collector](#device-collector)
 - [Combine sources](#combine-sources)
 - [Read the report](#read-the-report)
 - [Clean up after the scan](#clean-up-after-the-scan)
@@ -105,22 +104,20 @@ function agen_scan_docker {
 }
 ```
 
-**2. Make the folders** and put the data of your source in `./input` (see
-[Pick your data source](#pick-your-data-source)):
+**2. Make the folders** and put the data of your source in `./input` (see [Pick your data source](#pick-your-data-source)):
 
 ```sh
 mkdir -p input report          # PowerShell: mkdir -Force input, report
 ```
 
-**3. Scan.** Give the input flag of your source. Paths start with `/input/`.
-For another source, use step 3 of its section below:
+**3. Scan.** Give the input flag of your source. Paths start with `/input/`. For another source, use step 3 of its section below:
 
 ```sh
 agen_scan_docker scan --claude-export /input/export --out /report
 ```
 
-Then open `report/report.html`. Exit code 0 means the scan is complete.
-Findings do not change the exit code.
+Then open `report/report.html`. Exit code 0 means the report is written.
+Findings do not change the exit code: [Read the report](#read-the-report).
 
 - Keep `input` and `report` out of a synced folder (iCloud, OneDrive,
   Dropbox): the input holds prompt text.
@@ -274,21 +271,21 @@ paths, never a credential file. As root it follows symlinks in a user's home;
 see the [limits](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector). A transcript can still hold a secret that a user pasted or a tool printed: the scan finds those.
 The Windows script is **Experimental** (not tested on a Windows device).
 
-**Step 1: run it on each device** (as root, for every user). Get the scripts
-pinned to this release and check them against the SHA-256 values in [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector):
+**Step 1: run it on each device** (as root, for every user). Get the scripts pinned to this release
+and check them against the SHA-256 values in [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector).
+The script and its hash come from the same repo and tag, so the check catches a corrupt download, not a compromised repo.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/collect.sh
 curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/mcp_inventory.py
-shasum -a 256 collect.sh mcp_inventory.py         # compare with reference.md
+shasum -a 256 collect.sh mcp_inventory.py         # Linux: sha256sum collect.sh mcp_inventory.py
 BUNDLES=/var/db/agen-scan-bundles                 # Linux: /var/lib/agen-scan-bundles
 sudo install -d -m 700 -o root -g 0 "$BUNDLES"    # root-only: no other user can read or replace bundles
 sudo sh collect.sh --out "$BUNDLES" --days 30
 ```
 
-Each user with data gets `agen-scan-<host>-<user>-<UTC time>.tar.gz`, and the
-script prints `wrote <bundle> (N files, mcp inventory: collected)`. For your own
-user only, without root: `sh collect.sh --out "$HOME/agen-scan-bundles" --days 30`.
+Each user with data gets `agen-scan-<host>-<user>-<UTC time>.tar.gz`. The script prints `wrote <bundle> (N files, mcp inventory: collected)`
+on macOS and Linux, and `wrote <bundle> (N files)` on Windows. For your own user only, without root: `sh collect.sh --out "$HOME/agen-scan-bundles" --days 30`.
 
 Windows (PowerShell as administrator; the script sets no permissions, so make
 the folder first for SYSTEM and Administrators only):
@@ -332,11 +329,15 @@ agen_scan_docker scan --device-bundles /input/bundles --out /report
 
 ## Combine sources
 
-One scan can read more than one source. `"${args[@]}"` comes from the [ChatGPT loop](#chatgpt-export):
+One scan can read more than one source. `"${args[@]}"` and `@flags` come from the [ChatGPT loop](#chatgpt-export):
 
 ```sh
 agen_scan_docker scan --claude-export /input/export "${args[@]}" \
   --device-bundles /input/bundles --pseudonymize-users --out /report
+```
+
+```powershell
+agen_scan_docker scan --claude-export /input/export @flags --device-bundles /input/bundles --pseudonymize-users --out /report
 ```
 
 The scan does not remove duplicates. These rules keep the counts true:
@@ -365,8 +366,10 @@ A matched value never goes into the report. It shows a mask, for example
 9-digit ID shows 4 digits. Every count is a link to the findings behind it. The
 report has no script and makes no external request.
 
-Complete coverage = exit 0, `0 unrecognized items` on every `read` line, no
-`note:` lines, and no "The input has limits" block. How to check: [the result](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md#check-that-the-result-is-right), [the scan stays offline](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md#check-that-the-scan-stays-on-this-computer).
+Complete coverage = exit 0, `0 unrecognized items` on every `read` line, no `note:` lines from
+the fetch or the readers, and no "The input has limits" items other than the expected ones for
+device bundles (`the bundle covers the last N days only.`, and `MCP inventory skipped: windows.` or
+`MCP inventory skipped: no python3.` for a Windows or no-python3 bundle). How to check: [the result](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md#check-that-the-result-is-right), [the scan stays offline](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md#check-that-the-scan-stays-on-this-computer).
 
 Each part of the report, the 10 categories and the risk score: [docs/output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md).
 
@@ -375,13 +378,16 @@ Each part of the report, the 10 categories and the risk score: [docs/output.md](
 The input holds prompt text. Delete it when the report is done:
 
 ```sh
-rm -rf input demo report/forensic
-sudo rm -rf "${BUNDLES:?}"    # the bundle folder, on each device and the scan computer
+rm -rf input demo report/forensic    # run from the folder that holds input/
+# Device collector only, on each device and the scan computer. Default BUNDLES: /var/db/agen-scan-bundles,
+# Linux /var/lib/agen-scan-bundles, own user $HOME/agen-scan-bundles (then no sudo)
+if [ -n "$BUNDLES" ]; then sudo rm -rf "$BUNDLES"; fi
 ```
 
 ```powershell
-# PowerShell as administrator
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue input, demo, report\forensic, $BUNDLES
+# PowerShell as administrator, from the folder that holds input\
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue input, demo, report\forensic
+if ($BUNDLES) { Remove-Item -Recurse -Force $BUNDLES }    # device collector only
 ```
 
 Revoke the Compliance API key, delete the users' ChatGPT ZIPs from the share,
@@ -401,11 +407,8 @@ agen-scan scan --claude-export ./input/export --out ./report
 - Rules only, no numpy: `pipx install agenscan==1.0.0rc1` and `--model off` (6 categories not scanned).
 - macOS `/usr/bin/python3` is 3.9: install a newer Python. Windows: use Docker or WSL2.
 - In a terminal, the scan opens `report.html` at the end. `--no-open` stops that.
-
-### Local model
-
-The image and `agenscan[model]` hold the local model. A clone has no model
-files: scan with `--model off`, or see [Local model from a clone](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/development.md#local-model-from-a-clone).
+- The image and `agenscan[model]` hold the local model. A clone has none: scan with `--model off`,
+  or see [Local model from a clone](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/development.md#local-model-from-a-clone).
 
 ## When it fails
 
@@ -421,8 +424,7 @@ files: scan with `--model off`, or see [Local model from a clone](https://github
 | `error: <class> in <module>. This is a bug: …` (exit 1) | Report it with that line and `--version`. |
 | `error: <event> from <module> was blocked during the scan.` (exit 4) | Report it with that line. `--model off` scans with the rules only. |
 
-Every symptom: [docs/troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md).
-Every exit code: [Exit codes](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#exit-codes).
+Every symptom: [docs/troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md). Every exit code: [Exit codes](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#exit-codes).
 
 ## Safety in short
 

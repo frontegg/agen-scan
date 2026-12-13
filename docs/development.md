@@ -142,8 +142,18 @@ move, so the order matters.
 3. Update the collector SHA-256 table in
    [reference.md](reference.md#device-collector):
    `shasum -a 256 collector/collect.sh collector/mcp_inventory.py collector/collect.ps1`.
-4. Re-pin the `v1.0.0rc1` links to the new tag (`vX` here):
-   `grep -rl v1.0.0rc1 README.md docs | xargs sed -i '' s/v1.0.0rc1/vX/g`.
+4. Re-pin the rc1 strings to the new version. Set `V` (PyPI) and `T` (image
+   tag), for example `V=1.0.0rc2 T=1.0.0-rc2` or `V=1.0.0 T=1.0.0`. `perl -pi`
+   works on macOS and Linux. The substitutions run in this order (the git tag first):
+
+   ```sh
+   B=$(printf %s "$T" | sed 's/-/--/g')    # the shields.io badge writes - as --
+   perl -pi -e "s/v1\.0\.0rc1/v$V/g; s/1\.0\.0--rc1/$B/g; s/1\.0\.0-rc1/$T/g; s/1\.0\.0rc1/$V/g" \
+     README.md docs/reference.md docs/troubleshooting.md
+   grep -n '1\.0\.0-\{0,2\}rc1' README.md docs/reference.md docs/troubleshooting.md   # must print nothing
+   ```
+
+   Update `SECURITY.md` and `CHANGELOG.md` by hand.
 5. Merge the version change. `image.yml` claims the git tag `v<version>`
    and waits for approval in the ghcr environment.
 6. Approve it. The workflow then publishes `<tag>` (for example `1.0.0-rc1`)

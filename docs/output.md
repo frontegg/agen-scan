@@ -155,10 +155,15 @@ they do not add to the score. Scores from 0.1 and 1.0 cannot be compared.
    "0 unrecognized items". The same count is on the `read …` line of the scan
    output. Unrecognized items mean that part of the input was not read: run
    `inspect` (Claude export) and open an issue.
-3. "The input has limits" lists every cut: a bundle at its size cap, a fetch
+3. The fetch output and the scan output have no `note:` lines (from the fetch
+   or the readers).
+4. "The input has limits" lists every cut: a bundle at its size cap, a fetch
    that stopped at `--max-chats`, a part that could not be read, the HTML
-   limit.
-4. Run the scan on the synthetic export of
+   limit. For complete coverage it lists only the expected items for device
+   bundles: `the bundle covers the last N days only.`, and
+   `MCP inventory skipped: windows.` or `MCP inventory skipped: no python3.`
+   for a Windows or no-python3 bundle. Each item starts with `<user>@<host>: `.
+5. Run the scan on the synthetic export of
    [Try it with demo data](../README.md#try-it-with-demo-data-about-2-minutes).
    `demo/expected.json` lists the planted rule findings. This command compares
    them with `report/findings.json` and prints `PASS` or the rules that differ
