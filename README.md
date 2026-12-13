@@ -130,8 +130,8 @@ docker run --rm --network none --read-only --cap-drop ALL \
 Open `report/report.html`. `--network none` gives the container no network at
 all. The image prints its version and model pin with `--version`.
 
-Before the 1.0.0 release, `1.0.0` is not on Docker Hub yet. In both commands use
-the image of a main commit instead: `frontegg/agen-scan:sha-<first 12 characters
+Before the 1.0.0 release, `1.0.0` is not on Docker Hub yet. In the pull, run and
+attestation commands, use the same image of a main commit instead: `frontegg/agen-scan:sha-<first 12 characters
 of the commit>` (the Docker Hub tag list shows them). Every such image from a
 commit with the model rule has the model: `--version` prints an `agenscan-model`
 line.
