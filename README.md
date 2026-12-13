@@ -309,8 +309,10 @@ On the scan computer (own-user run: `BUNDLES=$HOME/agen-scan-bundles`, no `sudo`
 ```sh
 BUNDLES=/var/db/agen-scan-bundles   # Linux: /var/lib/agen-scan-bundles
 mkdir -p input report && install -d -m 700 input/bundles   # only you can open the folder
-sudo find "$BUNDLES" -type f -name '*.tar.gz' -exec sh -c 'cp "$@" input/bundles/' sh {} + &&   # every subfolder; stops on a failed copy
-  sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz
+test -z "$(ls -A input/bundles)" &&   # start with an empty folder: no bundle of an earlier copy
+  test -z "$(sudo find "$BUNDLES" -type f -name '*.tar.gz' | sed 's#.*/##' | sort | uniq -d)" &&   # no two bundles with one name
+  sudo find "$BUNDLES" -type f -name '*.tar.gz' -exec sh -c 'cp "$@" input/bundles/' sh {} + &&   # every subfolder; stops on a failed copy
+  sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz   # fails when no bundle was copied
 ```
 
 ```powershell
@@ -319,10 +321,14 @@ $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 mkdir -Force input/bundles, report | Out-Null
 # input and report (and all in them): SYSTEM, Administrators and you only. Check that icacls fails no file.
 icacls input, report /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" /T
-Get-ChildItem $BUNDLES -Recurse -File -Filter *.tar.gz -ErrorAction Stop | Copy-Item -Destination input/bundles/ -ErrorAction Stop   # every subfolder; stops on a failed copy
+if (Get-ChildItem input/bundles) { throw 'input/bundles is not empty: empty it first' }
+$b = @(Get-ChildItem $BUNDLES -Recurse -File -Filter *.tar.gz -ErrorAction Stop)   # every subfolder
+if (-not $b) { throw 'no bundle found' }
+if ($b | Group-Object Name | Where-Object Count -gt 1) { throw 'two bundles have the same name' }
+$b | Copy-Item -Destination input/bundles/ -ErrorAction Stop   # stops on a failed copy
 ```
 
-Keep one bundle for each user on each device: the scan counts every bundle, also an old one in a subfolder. The scan reads only the top level of `input/bundles`, so the copy puts every bundle there. If the copy prints an error, do not scan: fix it and copy again.
+Keep one bundle for each user on each device: the scan counts every bundle, also an old one in a subfolder. The scan reads only the top level of `input/bundles`, so the copy puts every bundle there. If the copy stops or prints an error, do not scan: fix it, empty `input/bundles` and copy again.
 
 **Step 3: scan.**
 
