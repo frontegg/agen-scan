@@ -450,8 +450,22 @@ the system asks for it, and a light theme in print. From the top:
   has a fix for now and the type of control that prevents it. No product name.
 - Risk by category (all 10 categories, each with its state), findings by month,
   key findings, the users with the most risk and the most used connectors.
-- Findings (each finding by detector), Users, Connectors and internet hosts,
-  Remediation plan, Coverage and method.
+- Findings (each finding by detector), Users, Conversations, Connectors and
+  internet hosts, Remediation plan, Coverage and method.
+
+Every count is a link to the findings behind it, with plain anchors (no script):
+
+| Click | Opens |
+|---|---|
+| A severity tile | That severity: its detectors, users and conversations |
+| A category or a month | Its detectors, users and conversations |
+| A user | The user's detectors and each conversation with a finding |
+| A connector | Its server, tools, users and the findings in its tool data |
+| A conversation ID | Every finding of that conversation: detector, date, place, tool, mask |
+| A detector | Each finding of that detector (the first 200; findings.json holds all) |
+
+Each block has a link back to its section. The HTML holds up to 20,000 findings
+(about 7 MB for 7,000); `findings.json` always holds all of them.
 
 The vendor shows only as "by Agen.co" and one footer link to agen.co. A secret value that looks
 like a documentation placeholder, for example `xoxb-your-token`, is not counted.

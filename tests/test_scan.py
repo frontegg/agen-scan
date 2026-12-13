@@ -125,6 +125,67 @@ class ReportTest(Base):
         self.assertEqual(rule_title("model:hr_data"), "Local model label: HR data")
         self.assertEqual(rule_title("unknown_rule"), "unknown_rule")
 
+    def test_every_count_drills_down_to_its_findings(self):
+        doc = self.doc()
+        page = report.to_html(doc)
+        ids = re.findall(r' id="([^"]*)"', page)
+        self.assertEqual(len(ids), len(set(ids)), "duplicate ids")
+        missing = {link for link in re.findall(r'href="#([^"]*)"', page) if link not in set(ids)}
+        self.assertEqual(missing, set(), "links with no target")
+
+        def block(anchor):
+            m = re.search(rf'<details open class="dd" id="{re.escape(anchor)}">(.*?)</details>', page, re.S)
+            self.assertIsNotNone(m, anchor)
+            return m.group(1)
+
+        findings = doc["findings"]
+        # severity tile -> severity block -> detector, user and conversation
+        self.assertIn('<a class="tile" href="#sev-critical">', page)
+        crit = block("sev-critical")
+        for f in (f for f in findings if f["severity"] == "critical"):
+            self.assertIn(f'href="#rule-{f["rule_id"]}"', crit)
+            self.assertIn(html.escape(f["user"]), crit)
+        # category row -> category block; month row -> month block
+        cat = next(iter({f["category"] for f in findings}))
+        self.assertIn(f'href="#cat-{cat}"', page)
+        self.assertIn(f'id="cat-{cat}"', page)
+        month = next(f["timestamp"][:7] for f in findings if f["timestamp"])
+        self.assertIn(f'href="#mo-{month}"', page)
+        self.assertEqual(sum(1 for f in findings if f["timestamp"][:7] == month),
+                         sum(int(n) for n in re.findall(r'<td class="n">(\d+)</td></tr>',
+                                                         block(f"mo-{month}").split("By user")[0])))
+        # user -> user block with each conversation of the user
+        user = next(iter(doc["summary"]["by_user"]))
+        self.assertIn('href="#u-1"', page)
+        u1 = block("u-1")
+        self.assertIn(html.escape(user), page)
+        self.assertIn('href="#cv-', u1)
+        # conversation -> every finding of the conversation, masked
+        conv = {(f["source"], f["conversation_id"]) for f in findings}
+        self.assertEqual(len(re.findall(r'id="cv-\d+"', page)), len(conv))
+        cv1 = block("cv-1")
+        first = findings[0]
+        in_conv = [f for f in findings if (f["source"], f["conversation_id"]) == (first["source"], first["conversation_id"])]
+        self.assertEqual(cv1.count("<tr>") - 1, len(in_conv))
+        self.assertIn(html.escape(first["conversation_id"]), cv1)
+        # connector -> connector block with its tools and users
+        for i, (name, v) in enumerate(doc["connectors"].items(), 1):
+            c = block(f"conn-{i}")
+            for tool in v["tools"]:
+                self.assertIn(html.escape(tool), c)
+        # every block leads back to its section
+        self.assertIn('<p class="up"><a href="#conversations">', cv1)
+
+    def test_drill_down_links_need_a_shown_finding(self):
+        doc = report.build(analyze(self.records()), {}, [], max_findings=0)
+        page = report.to_html(doc)
+        self.assertNotIn('class="tile"', page)
+        self.assertNotIn('href="#cat-', page)
+        self.assertNotIn('href="#mo-', page)
+        self.assertNotIn('id="cv-', page)
+        ids = set(re.findall(r' id="([^"]*)"', page))
+        self.assertEqual({link for link in re.findall(r'href="#([^"]*)"', page) if link not in ids}, set())
+
     def test_empty_tables_and_omitted_findings(self):
         doc = report.build(analyze([]), {}, [], max_findings=0)
         html = report.to_html(doc)
