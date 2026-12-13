@@ -399,6 +399,24 @@ class PlanTests(unittest.TestCase):
             with self.subTest(before):
                 self.assertEqual(self.plan(repo, "--before", before)["release"], "false")
 
+    def test_before_is_read_like_the_head_version(self):
+        # One parser for both sides: an annotated or repeated __version__ at before is still the same version.
+        for text in ('__version__: str = "1.0.0rc1"\n', '__version__ = "0.1"\n__version__ = "1.0.0rc1"\n'):
+            with self.subTest(text):
+                repo, base, bump, later = self.history()
+                (repo / "agenscan" / "__init__.py").write_text(text)
+                git(repo, "commit", "-q", "-am", "same version, other form")
+                self.assertEqual(self.plan(repo, "--before", later)["release"], "false")
+
+    def test_unreadable_version_at_before_is_no_release(self):
+        repo, base, bump, later = self.history()
+        (repo / "agenscan" / "__init__.py").write_text('__version__ = make()\n')
+        git(repo, "commit", "-q", "-am", "not a literal")
+        odd = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                             text=True).stdout.strip()
+        git(repo, "checkout", "-q", bump)
+        self.assertEqual(self.plan(repo, "--before", odd)["release"], "false")
+
     def test_no_version_file_at_before_counts_as_a_change(self):
         repo = self.make("1.0.0rc1", ("1.0.0rc1", "a" * 64))
         first = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,

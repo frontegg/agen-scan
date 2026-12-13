@@ -13,10 +13,10 @@ version (1.0.0, or 1.0.0-rc1 for 1.0.0rc1); empty when release is false.
 Reads the code as text (verify_release.read_constants), never imports it.
 """
 import argparse
-import ast
 import importlib.util
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,22 +29,25 @@ def _verify():
     return mod
 
 
-def version_at(repo: Path, ref: str):
+def version_at(repo: Path, ref: str, verify):
     """(True, __version__ of agenscan/__init__.py at ref, None when the file is not there), or (False, None)
-    when ref is no commit of this clone. Reads the file from git as text, never runs it."""
+    when ref is no commit of this clone or the value cannot be read. The same parser as the head version
+    (verify_release._literal) reads the file from git as text, never runs it."""
     r = subprocess.run(["git", "rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=repo,
                        capture_output=True, text=True)
     if r.returncode != 0:
         return False, None
     r = subprocess.run(["git", "show", f"{r.stdout.strip()}:agenscan/__init__.py"], cwd=repo,
-                       capture_output=True, text=True)
+                       capture_output=True)
     if r.returncode != 0:
         return True, None
-    for node in ast.parse(r.stdout).body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__version__"
-                                                for t in node.targets):
-            return True, ast.literal_eval(node.value)
-    return True, None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "__init__.py"
+        path.write_bytes(r.stdout)
+        try:
+            return True, verify._literal(path, "__version__")
+        except (ValueError, SyntaxError):
+            return False, None
 
 
 def main(argv=None) -> int:
@@ -72,9 +75,9 @@ def main(argv=None) -> int:
     if release:
         # Only the push that changed __version__ claims it (a rebase merge: the bump may be any of its commits).
         if args.before:
-            known, before = (False, None) if set(args.before) == {"0"} else version_at(args.repo, args.before)
+            known, before = (False, None) if set(args.before) == {"0"} else version_at(args.repo, args.before, verify)
         else:
-            known, before = (True, None) if commit("HEAD^") is None else version_at(args.repo, "HEAD^")
+            known, before = (True, None) if commit("HEAD^") is None else version_at(args.repo, "HEAD^", verify)
         if not known:
             print(f"::notice::cannot read the version at {args.before}: this push publishes sha-<commit> only",
                   file=sys.stderr)
