@@ -81,9 +81,11 @@ class Fixture:
         self.manifest = json.dumps(
             {"files": {n: sha256(d) for n, d in self.model_payload.items()}}).encode()
         self.model_card = b"# card\n"
+        self.readme = b"# AgenScan\n\nThe README at the release commit.\n"
         self.repo.mkdir(parents=True)
         git(self.repo, "init", "-q")
         sources = dict(self.core_sources)
+        sources["README.md"] = self.readme
         if with_model:
             sources["agenscan/classifier.py"] = (
                 f'PINNED_MANIFEST = ("{self.model_version}", "{sha256(self.manifest)}")\n').encode()
@@ -106,7 +108,7 @@ class Fixture:
                     if self.consts["PINNED_MANIFEST"] else "")
         files.update({
             f"{d}/METADATA": (f"Metadata-Version: 2.4\nName: agenscan\nVersion: {self.version}\n"
-                              + requires).encode(),
+                              + requires + "Description-Content-Type: text/markdown\n\n").encode() + self.readme,
             f"{d}/WHEEL": b"Wheel-Version: 1.0\n",
             f"{d}/top_level.txt": b"agenscan\n",
             f"{d}/entry_points.txt": ENTRY_POINTS,
@@ -471,7 +473,7 @@ class WheelCheckTests(unittest.TestCase):
         head = b"Name: agenscan\nVersion: 1.0.0\n"
         np = b'Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
         pin = b'Requires-Dist: agenscan-model==1.0.0; extra == "model"\n'
-        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: head + pin + np})), [])  # order is free
+        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: head + pin + np + b"\n" + fx.readme})), [])  # order is free
         self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin.replace(b"1.0.0", b"9.9.9")})))
         self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np})))
         self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + pin})))
@@ -486,16 +488,34 @@ class WheelCheckTests(unittest.TestCase):
     def test_injected_dependency_is_a_problem(self):
         fx = self.full
         d = "agenscan-1.0.0.dist-info/METADATA"
-        base = fx.core_files()[d]
-        problems = self.check_core(fx, fx.core_wheel(**{d: base + b"Requires-Dist: requests\n"}))
+        def inject(meta, line=b"Requires-Dist: requests\n"):  # a header: before the blank line that ends them
+            return meta.replace(b"\n\n", b"\n" + line + b"\n", 1)
+        problems = self.check_core(fx, fx.core_wheel(**{d: inject(fx.core_files()[d])}))
         self.assertTrue(any("requests" in p for p in problems), problems)
         core = self.core_only
-        problems = self.check_core(core, core.core_wheel(**{d: core.core_files()[d] + b"Requires-Dist: requests\n"}))
+        problems = self.check_core(core, core.core_wheel(**{d: inject(core.core_files()[d])}))
         self.assertTrue(any("requests" in p for p in problems), problems)
         md = "agenscan_model-1.0.0.dist-info/METADATA"
         base = fx.model_files()[md]
         for line in (b"Requires-Dist: requests\n", b'Requires-Dist: numpy; extra == "x"\n'):
             self.assertTrue(self.check_model(fx, fx.model_wheel(**{md: base + line})))
+
+    def test_core_long_description_is_the_readme(self):
+        fx = self.full
+        d = "agenscan-1.0.0.dist-info/METADATA"
+        self.assertEqual(self.check_core(fx, fx.core_wheel()), [])               # body form, as setuptools writes
+        meta = fx.core_files()[d]
+        headers = meta.split(b"\n\n", 1)[0] + b"\n"
+        folded = b"Description: " + fx.readme.rstrip(b"\n").replace(b"\n", b"\n        ") + b"\n"
+        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: headers + folded})), [])   # Description field
+        piped = b"Description: " + fx.readme.rstrip(b"\n").replace(b"\n", b"\n       |") + b"\n"
+        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: headers + piped})), [])
+        problem = "the wheel's README differs from README.md at the release commit"
+        stale = headers + b"\n" + b"# AgenScan\n\nThe old README.\n"
+        self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: stale})))
+        self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers})))   # no description at all
+        (fx.repo / "README.md").write_bytes(fx.readme + b"A line added at the release commit.\n")
+        self.assertIn(problem, self.check_core(fx, fx.core_wheel()))           # README changed, wheel did not
 
     def test_name_and_filename_must_match_metadata(self):
         fx = self.full
