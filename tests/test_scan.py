@@ -348,6 +348,33 @@ class ReportTest(Base):
         self.assertEqual([f.connector for f in result.findings], ["ChatGPT built-in tools"])
         self.assertNotIn("No finding in its tool data.", report.to_html(report.build(result, {}, [])))
 
+    def test_a_call_and_result_with_no_ids_count_once(self):
+        records, _ = claude_export.read(fx.claude_export(self.tmp.name))
+        result = analyze(records)
+        self.assertEqual((result.connectors["jira"]["calls"], result.connectors["jira"]["tools"]), (1, {"mcp__jira__search": 1}))
+        recs = [Record("chatgpt_export", "u@x", "c", TOOL_CALL, "{}", tool_name="crm:lookup"),
+                Record("chatgpt_export", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="crm:lookup")]
+        result = analyze(recs)
+        self.assertEqual(result.connectors["crm"]["calls"], 1)
+        self.assertEqual([f.connector for f in result.findings], ["crm"])
+
+    def test_built_in_results_with_no_call_get_a_block(self):
+        recs = [Record("chatgpt_export", "u@x", "c", TOOL_RESULT, f"out {fx.SSN}", tool_name="python"),
+                Record("chatgpt_export", "u@x", "c", TOOL_RESULT, "page", tool_name="browser")]
+        result = analyze(recs)
+        bucket = result.connectors["ChatGPT built-in tools"]
+        self.assertEqual((bucket["calls"], bucket["tools"]), (2, {"python": 1, "browser": 1}))
+        self.assertEqual([f.connector for f in result.findings], ["ChatGPT built-in tools"])
+        self.assertNotIn("No finding in its tool data.", report.to_html(report.build(result, {}, [])))
+
+    def test_a_result_named_only_by_its_server_url(self):
+        recs = [Record("claude_code", "u@x", "s", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
+                Record("claude_code", "u@x", "s", TOOL_RESULT, f"t {fx.GH_TOKEN}", server_url="https://mcp.acme.example/sse",
+                       tool_use_id="x")]
+        result = analyze(recs)
+        self.assertEqual(list(result.connectors), ["mcp.acme.example"])
+        self.assertEqual([f.connector for f in result.findings], ["mcp.acme.example"])
+
     def test_codex_default_namespace_stays_built_in(self):
         extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
                                                        "call_id": "k9", "arguments": "{}"}}]

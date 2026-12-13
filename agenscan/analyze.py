@@ -244,6 +244,8 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         entry["server"] = entry["server"] or server
         entry["external"] = entry["external"] or external
 
+    loose_results: dict = {}  # connector -> results with no call id (counted only if the connector has no call)
+
     def fixed(conn: str) -> tuple:
         """A use key whose connector cannot change (nothing to count at the end)."""
         key = ("fixed", conn)
@@ -271,17 +273,33 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         key = (rec.source, rec.conversation_id, rec.tool_use_id) if rec.tool_use_id else None
         u = uses.get(key) if key else None
         derived = connector_of(rec) if rec.tool_name else ""
-        named = rec.connector or (derived if derived and derived not in BUILT_IN_BUCKETS else "")
+        # The connector the result names: integration_name, a connector in its tool name, or its server's host.
+        named = (rec.connector or (derived if derived and derived not in BUILT_IN_BUCKETS else "")
+                 or host_of(rec.server_url))
         if u is not None and not u.get("fixed"):
             u["named"] = u["named"] or named
             u["server"] = u["server"] or host_of(rec.server_url)
             u["external"] = u["external"] or _external(rec)
             return key
+        if key is None:
+            # No call id: the result is never a use of its own (its call, if read, counted it). Its findings go
+            # to the connector it names, or its tool's bucket. A connector with no call at the end counts these
+            # results as its uses, so its findings still have a block.
+            conn = named or derived
+            if not conn:
+                return None
+            loose = loose_results.setdefault(conn, {"users": set(), "tools": Counter(), "first": "", "last": "",
+                                                    "server": "", "external": False})
+            loose["users"].add(user)
+            loose["tools"][short_tool(rec) or "(result only)"] += 1
+            if rec.timestamp:
+                loose["first"] = min(loose["first"] or rec.timestamp, rec.timestamp)
+                loose["last"] = max(loose["last"], rec.timestamp)
+            loose["server"] = loose["server"] or host_of(rec.server_url)
+            loose["external"] = loose["external"] or _external(rec)
+            return fixed(conn)
         if not named:
-            # A result of a built-in tool with no call id (a ChatGPT export, for example): its findings go to
-            # the tool's bucket, and the call already counted the use.
             return fixed(derived) if derived else None
-        key = key or ("result", next(anon))
         uses[key] = {"call": False, "name": rec.tool_name, "short": short_tool(rec) or "(result only)", "user": user,
                      "when": rec.timestamp, "conn": named, "explicit": True, "named": "",
                      "server": host_of(rec.server_url), "external": _external(rec)}
@@ -337,8 +355,9 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         tool_name = (uses[use_key].get("name") if use_key else "") or rec.tool_name
         for m in scanner.scan(rec.text):
             fkey = (rec.source, rec.conversation_id, rec.role, m.rule_id, m.value_hash)
-            hit = finding_uses[fkey].setdefault(use_key, [0, tool_name, rec.timestamp])
-            hit[0] += 1
+            if use_key or fkey in finding_uses:  # plain prompt and file findings keep nothing more
+                hit = finding_uses[fkey].setdefault(use_key, [0, tool_name, rec.timestamp])
+                hit[0] += 1
             f = findings.get(fkey)
             if f:
                 f.count += 1
@@ -383,12 +402,21 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
     for u in uses.values():
         if not u.get("fixed"):
             count_use(final(u), u["user"], u["when"], u["short"], u["server"], u["external"])
+    for conn, loose in loose_results.items():
+        if conn not in connectors:  # results with no call id and no call at all: each one is a use
+            connectors[conn] = {"calls": sum(loose["tools"].values()), "users": loose["users"],
+                                "tools": loose["tools"], "server": loose["server"], "first": loose["first"],
+                                "last": loose["last"], "external": loose["external"]}
     split: list = []
     for fkey, f in findings.items():
         hits = finding_uses.get(fkey)
-        if not hits or set(hits) == {None}:
+        if not hits:
             split.append(f)
             continue
+        rest = f.count - sum(n for n, _, _ in hits.values())  # hits with no tool, before the first tool hit
+        if rest > 0:  # the finding's own tool and time are those of its first hit, a hit with no tool
+            first = hits.pop(None, [0, f.tool_name, f.timestamp])
+            hits = {None: [first[0] + rest, f.tool_name, f.timestamp], **hits}
         # One finding per connector: the same value in the tool data of two connectors is two findings. Each
         # copy keeps the tool and the time of its own first hit.
         by_conn: dict = {}
