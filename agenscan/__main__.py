@@ -77,6 +77,8 @@ def _parser() -> argparse.ArgumentParser:
                        help="with --fetch-claude: only chats and sessions created in the last N days")
     fetch.add_argument("--max-chats", type=int, default=None, metavar="N",
                        help="with --fetch-claude: stop after N chats")
+    # `--no` was the unique prefix of --no-sessions before --no-open: kept as an exact name, so old commands work.
+    fetch.add_argument("--no", dest="no_sessions", action="store_true", help=argparse.SUPPRESS)
     fetch.add_argument("--no-sessions", action="store_true",
                        help="with --fetch-claude: skip Claude Code and Cowork session transcripts")
     s.add_argument("--device-bundles", action="append", default=[], metavar="DIR",
@@ -518,7 +520,9 @@ def _guarded_scan(args, run: _Run) -> int:
         _err(f"warning: the local model could not score {model['errors']:,} of {model['user_records']:,} user "
              f"messages (first error: {next(iter(model['error_types']))}).")
     run.step("writing the report")
-    doc = report.build(result, read_stats, inputs, forensic=args.forensic)
+    options = {"model_off": args.model == "off", "model_dir": args.model_dir is not None,
+               "pseudonymize_users": bool(args.pseudonymize_users), "fetch_claude": bool(args.fetch_claude)}
+    doc = report.build(result, read_stats, inputs, forensic=args.forensic, options=options)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
     report_pairs = report.files(doc, args.out)
@@ -716,7 +720,8 @@ def _child_env() -> dict:
 
 
 # The options of the "Claude Compliance API fetch" group, and whether each takes a value (a test checks it).
-FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats": True, "--no-sessions": False}
+FETCH_ONLY_OPTIONS = {"--fetch-claude": True, "--since-days": True, "--max-chats": True, "--no-sessions": False,
+                      "--no": False}
 
 
 def _child_argv(argv: list, scan_parser: argparse.ArgumentParser, dump: str) -> list:
@@ -847,6 +852,9 @@ def main(argv=None) -> int:
     return _other_command(args)
 
 
+OPEN_WAIT = 10  # seconds to wait for the opener's exit status
+
+
 def _opener(path: str):
     """The command that opens `path` in the default browser, or None when there is no desktop to open it on.
     Not the webbrowser module: on a Linux server it can start a text browser inside this terminal."""
@@ -862,26 +870,37 @@ def _open_report(args, code: int) -> None:
     """After a scan that ended with exit 0, open report.html. Only in an interactive terminal (not in CI, a
     pipe or `docker run` without -t), never with --no-open. Runs after the egress guard has ended: the guard
     blocks new processes. A failure to open is a note, never an error: the report is written."""
-    if code != 0 or getattr(args, "no_open", False) or not (sys.stdout.isatty() and sys.stderr.isatty()):
+    if code != 0 or getattr(args, "no_open", False) or os.environ.get("CI"):
+        return
+    if not (sys.stdout.isatty() and sys.stderr.isatty()):
         return
     path = os.path.abspath(os.path.join(args.out, "report.html"))
     if not os.path.isfile(path):
         return
+    note = f"note: cannot open the report. Open {path} in a browser."
     if sys.platform == "win32":
         try:
-            os.startfile(path)  # noqa: the Windows default browser
+            getattr(os, "startfile")(path)  # Windows only: the default browser
         except OSError:
-            _err(f"note: cannot open the report. Open {path} in a browser.")
+            _err(note)
             return
     else:
         cmd = _opener(path)
         if cmd is None:
             return
         try:
-            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
         except OSError:
-            _err(f"note: cannot open the report. Open {path} in a browser.")
+            _err(note)
             return
+        try:
+            # open and xdg-open hand the file to the browser and exit; a non-zero exit is a failed open.
+            if proc.wait(timeout=OPEN_WAIT) != 0:
+                _err(note)
+                return
+        except subprocess.TimeoutExpired:
+            pass  # still running: the opener started the browser in the foreground
     print(f"opened {path}", file=sys.stderr)
 
 

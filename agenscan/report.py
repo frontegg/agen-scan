@@ -248,7 +248,7 @@ def model_text(score, threshold) -> str:
 
 
 def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int = 3000, max_hosts: int = 200,
-          forensic: bool = False) -> dict:
+          forensic: bool = False, options: dict | None = None) -> dict:
     summary = summarize(result)
     plan = build_plan(summary, bool(result.mcp_servers))
     from . import __version__  # read at run time
@@ -269,6 +269,8 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "mcp_servers": result.mcp_servers, "tools": dict(result.tools.most_common(50)),
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
+        # The scan options that change the result, for the command line in the report (no paths).
+        "scan_options": {k: bool((options or {}).get(k)) for k in SCAN_OPTIONS},
         # `top` is for the forensic page only: findings.json does not hold it.
         "findings": [{k: v for k, v in asdict(f).items() if k != "top"} for f in result.findings],
         "html_findings_omitted": max(0, len(result.findings) - max_findings),
@@ -303,15 +305,27 @@ def _split_input(name: str) -> tuple[str, str]:
     return (label, rest) if sep and label in INPUT_FLAGS else ("", str(name))
 
 
+SCAN_OPTIONS = ("model_off", "model_dir", "pseudonymize_users", "fetch_claude")
+
+
 def _command(doc: dict) -> tuple[str, str]:
-    """The scan command, as (HTML, plain text). Each input shows as the report already names it: the file or
-    folder name only (or `input N` with --pseudonymize-users), never a full local path. The --out and
-    --model-dir paths are not in the report, so they are not shown."""
+    """The scan command, as (HTML, plain text), with every option that changes the result. Each input shows as
+    the report already names it: the file or folder name only, never a full local path. With
+    --pseudonymize-users an input has no name, only a label: it shows as `<input N>`, and the --model-dir
+    folder as `<dir>`. The --out path does not change the result and is not shown."""
+    opts = doc.get("scan_options") or {}
     parts = [("", "agen-scan"), ("", "scan")]
     for name in doc.get("inputs") or []:
         label, value = _split_input(name)
         if label:
-            parts += [("flag", INPUT_FLAGS[label]), ("", shlex.quote(value))]
+            flag = "--fetch-claude" if label == "claude_api" and opts.get("fetch_claude") else INPUT_FLAGS[label]
+            parts += [("flag", flag), ("", f"<{value}>" if opts.get("pseudonymize_users") else shlex.quote(value))]
+    if opts.get("model_off"):
+        parts += [("flag", "--model"), ("", "off")]
+    if opts.get("model_dir"):
+        parts += [("flag", "--model-dir"), ("", "<dir>")]
+    if opts.get("pseudonymize_users"):
+        parts.append(("flag", "--pseudonymize-users"))
     if doc.get("forensic"):
         parts.append(("flag", "--forensic"))
     text = " ".join(p for _, p in parts)
@@ -585,7 +599,7 @@ def to_html(doc: dict) -> str:
 <div class="sheet">
 <header class="pad">
 <div class="meta"><span><strong>AgenScan</strong> {_e(version)} · by Agen.co</span><span>run {_e(date)}</span></div>
-<pre class="cmd" aria-label="Command that produced this report: {_e(cmd_text)}"><span class="ps" aria-hidden="true">$ </span>{cmd_html}</pre>
+<pre class="cmd" aria-label="Command that produced this report, paths not shown: {_e(cmd_text)}"><span class="ps" aria-hidden="true">$ </span>{cmd_html}</pre>
 <nav aria-label="Report sections"><ul>{nav_html}</ul></nav>
 </header>
 <main id="main" class="pad">
