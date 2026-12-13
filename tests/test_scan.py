@@ -205,6 +205,12 @@ class ReportTest(Base):
         self.assertIn("Top 2 tools", conn)
         self.assertIn("2 calls are to other tools.", conn)
         self.assertIn("2 of 5 findings shown", page)
+        result.findings = [_finding(conversation_id="c1", value_hash=f"h{i}") for i in range(report.ROWS + 5)]
+        both = report.to_html(report.build(result, {}, [], max_findings=report.ROWS + 2))  # both limits apply
+        self.assertIn(f"{report.ROWS:,} of {report.ROWS + 5:,} findings shown", both)
+        result.findings = [_finding(conversation_id="c1", value_hash=f"h{i}") for i in range(report.ROWS + 5)]
+        rows_only = report.to_html(report.build(result, {}, []))  # only the table limit applies
+        self.assertIn(f"{report.ROWS:,} of {report.ROWS + 5:,} findings shown", rows_only)
         doc = self.doc()
         page = report.to_html(doc)
         crit = sum(v["distinct_values"] for v in doc["summary"]["by_rule"].values()

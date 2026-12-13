@@ -690,8 +690,9 @@ def to_html(doc: dict) -> str:
                         head_col=False) + cut(len(g), "findings")
                 + only_json(conv_totals.get(key, len(g)) - len(g), "of this conversation"))
         conv_rows_html.append(detail(anchor, f'{_tag(worst(g))} <code>{_e(key[1][:13])}</code> · {_e(g[0]["user"])} · '
-                                             + (f'{_num(len(g))} of {_num(conv_totals[key])} findings shown'
-                                                if conv_totals.get(key, len(g)) > len(g) else f'{_num(len(g))} findings'),
+                                             + (f'{_num(min(len(g), ROWS))} of {_num(conv_totals.get(key, len(g)))} '
+                                                'findings shown' if conv_totals.get(key, len(g)) > min(len(g), ROWS)
+                                                else f'{_num(len(g))} findings'),
                                              body, "conversations"))
     conv_detail = "".join(conv_rows_html)
     conn_detail_parts = []
