@@ -276,7 +276,18 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
             continue  # assistant output is not data that the organization sent
         own = (rec.tool_name, connector_of(rec)) if rec.tool_name else ("", "")
         call = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id)) if rec.tool_use_id else None
-        if call and rec.role != TOOL_CALL:
+        if rec.role != TOOL_CALL and rec.connector:
+            # A tool result that names its connector (integration_name) keeps it, and the connector gets an
+            # entry, so its findings have a block even when the call named no connector or is missing.
+            tool_name, connector = (call[0] if call else rec.tool_name), rec.connector
+            entry = connectors[connector]
+            entry["users"].add(user)
+            if rec.timestamp:
+                entry["first"] = min(entry["first"] or rec.timestamp, rec.timestamp)
+                entry["last"] = max(entry["last"], rec.timestamp)
+            entry["server"] = entry["server"] or host_of(rec.server_url)
+            entry["external"] = True
+        elif call and rec.role != TOOL_CALL:
             # A tool result follows its call: the connector table is built from the calls, so each finding in
             # tool data lands in exactly one connector block.
             tool_name, connector = call

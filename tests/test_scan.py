@@ -259,13 +259,21 @@ class ReportTest(Base):
         found = [f for f in analyze(records).findings if f.source == "codex" and f.role == TOOL_RESULT]
         self.assertEqual([(f.tool_name, f.connector) for f in found], [("mcp__jira__search", "jira")])
 
-    def test_a_result_lands_in_the_block_of_its_call(self):
-        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
-                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search", connector="Jira",
-                       tool_use_id="x")]
-        doc = report.build(analyze(recs), {}, [])
-        self.assertEqual([f["connector"] for f in doc["findings"]], list(doc["connectors"]))
-        self.assertNotIn("No finding in its tool data.", report.to_html(doc))
+    def test_a_result_that_names_its_connector_gets_a_block(self):
+        for recs in (
+                [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
+                 Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search",
+                        connector="Jira", tool_use_id="x")],
+                [Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search",
+                        connector="Jira", tool_use_id="gone")]):
+            doc = report.build(analyze(recs), {}, [])
+            self.assertEqual([f["connector"] for f in doc["findings"]], ["Jira"])
+            self.assertIn("Jira", doc["connectors"])
+            page = report.to_html(doc)
+            i = list(doc["connectors"]).index("Jira") + 1
+            jira = re.search(rf'id="conn-{i}"><summary>(.*?)</summary>(.*?)</details>', page, re.S)
+            self.assertTrue(jira.group(1).startswith("Jira "))
+            self.assertIn('href="#cv-1"', jira.group(2))
 
     def test_codex_default_namespace_stays_built_in(self):
         extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
