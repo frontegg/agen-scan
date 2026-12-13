@@ -1,7 +1,8 @@
 # agen-scan in a container. Run it with --network none (docker-compose.yml does).
-# Release image (release.yml, stage image): EXTRA=model, CORE_SPEC = the core wheel, and the
-# wheels come from dist-local only (PIP_NO_INDEX, PIP_FIND_LINKS). numpy is the one download,
-# pinned by hash. A local build from the clone keeps EXTRA empty: rules only, no third-party package.
+# Published image (image.yml): always EXTRA=model, CORE_SPEC = the core wheel, and the wheels come
+# from dist-local only (PIP_NO_INDEX, PIP_FIND_LINKS). numpy is the one download, pinned by hash.
+# The model weights are not in git: a local build from the clone has no model, so its scan needs
+# --model off (the rules only). Use the published image for the default scan.
 FROM python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
 ARG EXTRA=
 ARG PIP_FIND_LINKS

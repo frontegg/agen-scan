@@ -63,9 +63,9 @@ FINAL_VERSION = re.compile(r"\d+(\.\d+)*")  # a release segment only: no a/b/rc,
 def read_constants(repo: Path) -> dict:
     """{"version", "PINNED_MANIFEST" (None or (version, sha256)), "pin_in_code", "model_version" (or None)}.
 
-    A model release is one whose pin has a final version ("1.0.0"). A pre-release pin ("1.0.0rc1", the rc1
-    candidate that main keeps for the evaluation tools) makes "PINNED_MANIFEST" None: core-only checks, no model
-    extra, no model stage, no download of agenscan-model. "pin_in_code" keeps the pin as written."""
+    The pin is the model of every build, also a pre-release pin ("1.0.0rc1"): the model extra, the model wheel
+    and the image follow it. Only a final __version__ needs a final pin (main() checks it). "pin_in_code" is the
+    same pin, kept for callers that read it."""
     repo = Path(repo)
     classifier = repo / "agenscan" / "classifier.py"
     model_init = repo / "packaging" / "agenscan-model" / "agenscan_model" / "__init__.py"
@@ -78,8 +78,6 @@ def read_constants(repo: Path) -> dict:
                 raise ValueError("PINNED_MANIFEST must be None or (version, sha256)")
             pinned = tuple(pinned)
     in_code = pinned
-    if pinned is not None and not FINAL_VERSION.fullmatch(pinned[0]):
-        pinned = None
     return {
         "version": _literal(repo / "agenscan" / "__init__.py", "__version__"),
         "PINNED_MANIFEST": pinned,
@@ -310,7 +308,8 @@ def check_model_wheel(whl, repo, consts) -> list:
             gate_set = json.loads(gate).get("gate_set")
         except (ValueError, AttributeError):
             gate_set = None
-        if gate_set != GATE_SET:
+        # A final model passed the hand-labelled gate; a pre-release pin (rc1, sha-<commit> images) may not have.
+        if FINAL_VERSION.fullmatch(pinned[0]) and gate_set != GATE_SET:
             problems.append(f'gate.json gate_set must be "{GATE_SET}", got {gate_set!r}')
     return problems
 
@@ -353,9 +352,17 @@ def main(argv=None) -> int:
     problems = [f"unknown wheel in the draft: {w.name}" for w in wheels if w not in core + model]
     if len(core) > 1 or len(model) > 1:
         problems.append(f"more than one wheel of a kind in the draft: {[w.name for w in wheels]}")
+    version = consts["version"] or ""
+    if pinned is not None and not FINAL_VERSION.fullmatch(pinned[0]):
+        # A pre-release pin (rc1, synthetic gate) goes into sha-<commit> images only: never to PyPI.
+        if FINAL_VERSION.fullmatch(version):
+            problems.append(f"version {version} is final, but the model pin {pinned[0]} is a pre-release")
+        if args.stage != "image":  # stop here: nothing of an rc model is fetched or staged for PyPI
+            print(f"verify failed:\n  - stage={args.stage}: the model pin {pinned[0]} is a pre-release; "
+                  "only the image stage takes it", file=sys.stderr)
+            return 1
     if pinned is None:
-        pre = consts.get("pin_in_code")
-        print("variant: core only" + (f" (the pin {pre[0]} is a pre-release)" if pre else ""))
+        print("variant: core only")
         if args.stage == "model":
             problems.append("stage=model, but this release is core only")
         if model:

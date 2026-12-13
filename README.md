@@ -91,7 +91,7 @@ flowchart LR
 - Or Python 3.11 or later, from a clone. On a Mac, `/usr/bin/python3` is 3.9: install a newer
   Python and set `AGEN_SCAN_PYTHON` to it (see [Upgrade from 0.1](#upgrade-from-01)).
 - The rules need no Python package. They use the standard library only.
-- The local model (optional) needs numpy and the `agenscan-model` package: about
+- The local model (on by default) needs numpy and the `agenscan-model` package: about
   300 MB on disk with numpy. It uses one CPU core, so the computer stays usable.
 - Memory: the readers load the whole export, so a large export needs RAM in
   proportion to its size.
@@ -130,6 +130,12 @@ docker run --rm --network none --read-only --cap-drop ALL \
 Open `report/report.html`. `--network none` gives the container no network at
 all. The image prints its version and model pin with `--version`.
 
+Before the 1.0.0 release, `1.0.0` is not on Docker Hub yet. In the pull, run and
+attestation commands, use the same image of a main commit instead: `frontegg/agen-scan:sha-<first 12 characters
+of the commit>` (the Docker Hub tag list shows them). Every such image from a
+commit with the model rule has the model: `--version` prints an `agenscan-model`
+line.
+
 Check where the image came from (GitHub CLI):
 
 ```sh
@@ -138,16 +144,18 @@ gh attestation verify oci://docker.io/frontegg/agen-scan:1.0.0 --repo frontegg/a
 
 ### From a clone (Python)
 
-Install the `agen-scan` command from a clone and scan with the rules:
+Install the `agen-scan` command from a clone. `pipx install .` installs the
+core only: install the local model too (see [Local model](#local-model)), or
+scan with the rules only:
 
 ```sh
 pipx install .
-agen-scan scan --claude-export /path/to/export.zip --out /path/to/report
+agen-scan scan --claude-export /path/to/export.zip --model off --out /path/to/report
 ```
 
-Without the local model, the scan prints a notice and runs the rules only. The
-six categories that only the local model checks show "Not scanned" in the
-report. To add the local model, see [Local model](#local-model).
+The scan uses the local model by default. Without it, the scan stops with
+exit 2 and says how to install it. With `--model off` the six categories that
+only the local model checks show "Not scanned" in the report.
 
 To update a host install, run `git pull && pipx install --force .`. Without
 `--force`, `pipx` does nothing.
@@ -314,14 +322,19 @@ A bundle holds prompt text. Keep it in a place only the admin can read.
 
 ### Docker Compose from a clone
 
-A local build holds Python and this code, and runs the rules only (the release
-image above adds the local model). The `scan` service runs with
-`network_mode: none`.
+Every service uses the published image, with the local model:
+`AGEN_SCAN_IMAGE`, default `frontegg/agen-scan:latest`. `latest` exists from the
+first version release (1.0.0). Before it, set the image of a main commit that has
+this rule: `export AGEN_SCAN_IMAGE=frontegg/agen-scan:sha-<first 12 characters of
+the commit>` (the tags on Docker Hub list them). Its build fails without the model,
+so every such image has it. Check with
+`docker run --rm <image> --version`: it prints an `agenscan-model` line. The
+`scan` service runs with `network_mode: none`.
 
 ```sh
 export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)
 mkdir -p input agen-scan-report        # put the input in ./input
-docker compose build scan              # after each git pull
+docker compose pull scan               # the published image
 docker compose run --rm scan --claude-export /input/export.zip
 docker compose run --rm inspect /input/export.zip
 ```
@@ -386,7 +399,7 @@ applies.
 
 | Option | Meaning |
 |---|---|
-| `--model on\|off` | The local model. Default: on when it is installed, else the rules only with a notice. `on` stops with exit 2 when the model is not installed. `off` runs nothing of the model, also when the installed model is broken. |
+| `--model on\|off` | The local model. Default: on; the scan stops with exit 2 when the model is not installed. `off` runs the rules only and nothing of the model, also when the installed model is broken. |
 | `--model-dir DIR` | Load the local model from this folder. It turns the model on. Not with `--model off`. |
 | `--pseudonymize-users` | Replace user names with pseudonyms that are stable inside one run. The inputs are named `<source>: input 1`, `input 2`, …, with no folder or file name. |
 | `--forensic` | Also write the forensic lab. See below. Not with `--pseudonymize-users`. |
@@ -400,8 +413,7 @@ exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 
 | Case | Exit | What happens |
 |---|---|---|
-| Default, model not installed | 0 | Notice: `local model not installed: 6 categories not scanned, 3 rules only. Install it with: …`. The report says "Not scanned". |
-| `--model on`, model not installed | 2 | `error: the local model is not installed. …` No report. |
+| Model not installed (default, or `--model on`) | 2 | `error: the local model is not installed. Install it with: … Or use --model off (the rules only: 6 categories not scanned).` No report. |
 | Model installed, numpy missing or broken | 2 | `error: the local model cannot start: numpy: …` No report. |
 | Changed, older or incomplete model folder | 2 | `error: <the file>. Reinstall with … check --model-dir, or use --model off.` No report. |
 | `--model off --model-dir DIR` | 2 | `error: --model-dir needs the local model. Remove --model off.` |
@@ -556,11 +568,16 @@ Each category in the report has a state (`summary.by_category` in `findings.json
 
 ### Check that the scan stays on this computer
 
-1. Install agen-scan (and the local model, if you use it). Get the export.
+1. Get the export, and before you disconnect, either pull the image (see
+   [Quick start](#quick-start)) or install agen-scan and the local model (see
+   [Local model](#local-model)). Without the model the default host scan stops
+   with exit 2; `--model off` in step 3 runs the rules only.
 2. Disconnect this computer from all networks (airplane mode, or remove the
    cable). Or add `--isolate` in step 3: the scan then runs with no network from
    the operating system (Linux and macOS).
 3. Run the scan: `agen-scan scan --claude-export /path/to/export --out report`.
+   With the image, run the `docker run` command of [Quick start](#quick-start)
+   (it has `--network none` already).
 4. Make sure that the scan ends with exit 0 and that `report/report.html`
    opens. The local model line in the output shows that the model ran.
 5. Connect the computer again.
@@ -619,7 +636,7 @@ so they do not add to the score. The code is `risk_score` in
 python3 -m unittest discover -s tests -t .        # all tests, no network, no Docker
 python3 -m agenscan scan --claude-export /path/to/export --model off --out /path/to/report
 python3 -m tests.synthetic --out /path/to/folder --size 2000  # synthetic Claude and ChatGPT exports
-docker compose build scan                          # after a code change, for the Docker path
+docker build -t agen-scan:dev . && docker run --rm --network none agen-scan:dev --version   # a clone build has no model: scan with --model off
 ```
 
 Rules for a change:
@@ -678,8 +695,8 @@ network. 1.0 removes Ollama.
 
 | You use | Before | After | What to do |
 |---|---|---|---|
-| Clone + `./agen-scan` | Docker, Ollama, qwen2.5 | The scan runs on this computer with `python3` (or `AGEN_SCAN_PYTHON`), no Docker. Rules only unless numpy and `agenscan-model` are installed for that Python; the scan says so. | **Before** `git pull`: `docker compose down -v --remove-orphans`. If you already pulled: `docker compose down --remove-orphans; docker volume rm agen-scan_models; docker network rm agen-scan_sealed; docker rmi ollama/ollama`. |
-| Clone + `docker compose` | The sealed network | An optional slim image, `network_mode: none` | The same cleanup, then `docker compose build scan` (the old `agen-scan:local` image runs 0.1 code). |
+| Clone + `./agen-scan` | Docker, Ollama, qwen2.5 | The scan runs on this computer with `python3` (or `AGEN_SCAN_PYTHON`), no Docker. The scan needs numpy and `agenscan-model` for that Python (exit 2 without them), or `--model off` for the rules only. | **Before** `git pull`: `docker compose down -v --remove-orphans`. If you already pulled: `docker compose down --remove-orphans; docker volume rm agen-scan_models; docker network rm agen-scan_sealed; docker rmi ollama/ollama`. |
+| Clone + `docker compose` | The sealed network | The published image, `network_mode: none` | The same cleanup, then `docker compose pull scan` (the old `agen-scan:local` image runs 0.1 code). |
 | Clone + `./agen-scan` with an old Python (macOS `/usr/bin/python3` is 3.9) | Python ran only the fetch step | Exit 2 before step 1: `agen-scan needs Python 3.11 or later` | Set `AGEN_SCAN_PYTHON` to Python 3.11 or later. |
 | Host install from the clone (`pipx install .`) | — | `agen-scan --version` says `1.0.0.dev0` until the release | Update with `git pull && pipx install --force .`. |
 | Scripts with `--llm`, `--model NAME`, `--llm-max`, `--ollama-url` | — | Exit 2 with a message | Use `--model on` or `--model off`. |
@@ -693,7 +710,7 @@ each finding has `score` (`null` for a rule finding); `findings` holds all
 findings, and `html_findings_omitted` (was `findings_omitted`) counts only the
 findings that the HTML leaves out. 0.1 and 1.0 risk scores are not comparable.
 
-Rollback to 0.1: `git checkout v0.1.0 && docker compose build scan && docker compose run --rm pull`.
+Rollback to 0.1: `git checkout v0.1.0 && docker compose build && docker compose run --rm pull`.
 
 ## Limits
 

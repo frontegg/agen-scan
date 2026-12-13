@@ -502,12 +502,13 @@ class EndToEndTest(unittest.TestCase):
         self.addCleanup(os.chmod, locked, 0o700)
         cases = [
             (["--model", "on"], self.path("pre-report"), "error: the local model is not installed."),
+            ([], self.path("pre-report"), "error: the local model is not installed."),  # the default: on
             (["--model-dir", self.path("no-such-model")], self.path("pre-report"),
              f"error: the local model folder {self.path('no-such-model')} is not a folder."),
             (["--model", "off"], os.path.join(locked, "report"), "error: cannot write to the report folder"),
         ]
         if os.name != "posix" or os.geteuid() == 0:
-            cases = cases[:2]  # root writes into any folder
+            cases = cases[:-1]  # root writes into any folder
         with synthetic.MockClaudeApi(world) as api, \
                 mock.patch.dict(os.environ, {KEY_ENV: world.api_key, "AGEN_SCAN_API_BASE": api.base_url}), \
                 mock.patch.object(classifier, "installed", lambda model_dir: model_dir is not None), \

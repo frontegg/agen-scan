@@ -91,7 +91,7 @@ class WorkflowTests(unittest.TestCase):
         st = steps(b)
         self.assertIn("persist-credentials: false", st[one(st, "actions/checkout@")])
         dl = one(st, "gh release download")
-        self.assertIn("if: steps.plan.outputs.model != ''", st[dl])
+        self.assertNotIn("if:", st[dl])                                   # the model wheel always
         self.assertIn('"model-v$MODEL"', st[dl])
         verify = one(st, "verify_release.py")
         self.assertIn("--stage image --index ghcr", st[verify])
@@ -293,7 +293,11 @@ class PlanTests(unittest.TestCase):
 
     def test_dev_version_with_rc_pin(self):
         got = self.plan(self.make("1.0.0.dev0", ("1.0.0rc1", "a" * 64)))
-        self.assertEqual(got, {"version": "1.0.0.dev0", "model": "", "release": "false"})
+        self.assertEqual(got, {"version": "1.0.0.dev0", "model": "1.0.0rc1", "release": "false"})  # rc1 in the image
+
+    def test_final_version_with_rc_pin_is_not_released(self):
+        got = self.plan(self.make("1.0.0", ("1.0.0rc1", "a" * 64)))
+        self.assertEqual(got, {"version": "1.0.0", "model": "1.0.0rc1", "release": "false"})
 
     def test_new_final_version_with_final_pin(self):
         got = self.plan(self.make("1.0.0", ("1.0.0", "a" * 64)))
@@ -311,9 +315,11 @@ class PlanTests(unittest.TestCase):
         got = self.plan(self.make("1.0.0", ("1.0.0", "a" * 64), tag="v1.0.0"))
         self.assertEqual(got["release"], "true")
 
-    def test_core_only_final_version(self):
-        got = self.plan(self.make("1.0.0", None))
-        self.assertEqual(got, {"version": "1.0.0", "model": "", "release": "true"})
+    def test_no_pin_fails(self):
+        # Every image has the local model: no rules-only image.
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(load_plan().main(["--repo", str(self.make("1.0.0", None))]), 1)
+        self.assertIn("always has the local model", err.getvalue())
 
 
 if __name__ == "__main__":
