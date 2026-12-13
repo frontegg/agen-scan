@@ -1177,15 +1177,17 @@ class CliTest(Base):
         self.assertIn("(expected agenscan-model 1.0.0), check --model-dir, or use --model off.", err)
 
     def test_install_hint_rc_version(self):
-        # 1.0.0rc1 pins the rc model: pipx takes the exact pins; uvx needs --prerelease allow for the rc model.
-        for pin in ("1.0.0rc1", "1.0.0"):
+        # An rc model pin: pipx alone (uv would need --prerelease allow, which opens every dependency). A final
+        # pin: pipx or uvx, with no pre-release flag.
+        for pin, tail in (("1.0.0rc1", ""), ("1.0.0", " (or uvx --from 'agenscan[model]==1.0.0rc1' agen-scan)")):
             with self.subTest(pin), mock.patch.object(agenscan, "__version__", "1.0.0rc1"), \
                     mock.patch.object(classifier, "PINNED_MANIFEST", (pin, "ab" * 32)):
                 code, _, err = self.scan()
                 self.assertEqual(code, 2, err)
-                self.assertIn("Install it with: pipx install --force 'agenscan[model]==1.0.0rc1' "
-                              "(or uvx --prerelease allow --from 'agenscan[model]==1.0.0rc1' agen-scan)", err)
-                self.assertNotIn("README", err.split("Install it with: ", 1)[1].splitlines()[0])
+                line = err.split("Install it with: ", 1)[1].splitlines()[0]
+                self.assertTrue(line.startswith("pipx install --force 'agenscan[model]==1.0.0rc1'" + tail), line)
+                self.assertNotIn("prerelease", line)
+                self.assertNotIn("README", line)
 
     def test_wrapper_hint(self):
         os.environ["AGEN_SCAN_WRAPPER"] = "1"
