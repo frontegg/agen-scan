@@ -159,10 +159,11 @@ move, so the order matters.
 6. Approve it. The workflow then publishes `<tag>` (for example `1.0.0-rc1`)
    to Docker Hub and ghcr.io, with an attestation. Only a final version moves
    `latest`.
-7. Make a draft GitHub release `v<version>` that holds exactly one core wheel
-   and one model wheel (`release.yml` checks this). The model wheel version is
-   `PINNED_MANIFEST` in `agenscan/classifier.py`, not the core version. If that
-   pinned model wheel is already on the target index, skip `stage=model`. Then run
+7. Make a draft GitHub release `v<version>` that holds one core wheel of this
+   version and one model wheel (`release.yml` checks this). The model wheel
+   version is `PINNED_MANIFEST` in `agenscan/classifier.py`, not the core
+   version. If that pinned model wheel is already on the target index, leave it
+   out of the draft and skip `stage=model`: `stage=core` downloads it. Then run
    `release.yml` from main for each wheel, first `stage=model` (unless skipped), then
    `stage=core`: `gh workflow run release.yml --ref main -f sha=<release commit>
    -f draft=v<version> -f index=pypi -f stage=model`. Use `index=testpypi` for

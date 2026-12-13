@@ -102,6 +102,6 @@ Security problems go to private vulnerability reporting, not to an issue: see
 | Safe to share | Never share |
 |---|---|
 | `agen-scan --version`, exit codes, error lines | The export, the API dump folder, collector bundles |
-| `agen-scan inspect` output (no values) | `report/forensic/` (prompt text and unmasked secrets) |
+| `agen-scan inspect` output (no values; redact names in its file names) | `report/forensic/` (prompt text and unmasked secrets) |
 | The `model` block of `findings.json` | `AGEN_SCAN_DEBUG=1` output (it can hold prompt text) |
 | `findings.json` and `report.html` inside your security team (masks and keyed hashes, but user names and emails) | Any prompt text |

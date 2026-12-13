@@ -152,7 +152,8 @@ agen-scan scan --claude-api-dump ./input/claude-api --out ./report
 ### agen-scan inspect
 
 Print the shape of a Claude export: file names, key names, types and counts. It
-prints no value, so the output is safe to attach to a bug report. It reads a
+prints no value. It prints the input file name and member file names, so
+redact names in them before you attach the output to a bug report. It reads a
 Claude export only, not a ChatGPT export, an API dump folder or bundles. An
 input it cannot read gives exit 2.
 
@@ -474,7 +475,7 @@ jobs:
 
 Upload `findings.json` only, and only when this run's scan succeeded. `rm -rf report` stops a self-hosted runner from uploading a report of an earlier run. Never upload the input or `forensic/`. Everyone
 with read access to the repository can download an artifact:
-`--pseudonymize-users` keeps user names and emails out of it, and
+`--pseudonymize-users` keeps user names and emails out of it (conversation IDs and hosts stay), and
 `retention-days: 7` deletes it soon. Pin each action by commit SHA, as above.
 
 There is no option that fails the scan on a severity: gate on `findings.json`
