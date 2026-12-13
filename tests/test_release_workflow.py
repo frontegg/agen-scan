@@ -63,7 +63,7 @@ def git(repo, *args):
 class Fixture:
     """A temp git repo at 'sha' plus builders for matching wheels."""
 
-    def __init__(self, tmp, with_model=True, model_version="1.0.0"):
+    def __init__(self, tmp, with_model=True, model_version="1.0.0", gate_set="hand-labelled"):
         self.tmp = Path(tmp)
         self.repo = self.tmp / "repo"
         self.version = "1.0.0"
@@ -77,7 +77,7 @@ class Fixture:
         }
         self.model_init = f'__version__ = "{self.model_version}"\n'.encode()
         self.model_payload = {n: f"payload of {n}".encode() for n in MODEL_FILES}
-        self.model_payload["gate.json"] = json.dumps({"gate_set": "hand-labelled"}).encode()
+        self.model_payload["gate.json"] = json.dumps({"gate_set": gate_set}).encode()
         self.manifest = json.dumps(
             {"files": {n: sha256(d) for n, d in self.model_payload.items()}}).encode()
         self.model_card = b"# card\n"
@@ -405,18 +405,17 @@ class ConstantsTests(unittest.TestCase):
             self.assertEqual(tuple(consts["PINNED_MANIFEST"]), ("1.2.3", "abcd"))
             self.assertEqual(consts["model_version"], "1.2.3")
 
-    def test_a_pre_release_pin_is_core_only(self):
+    def test_a_pre_release_pin_is_the_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "agenscan").mkdir()
             (repo / "agenscan/__init__.py").write_text('__version__ = "1.0.0"\n')
             (repo / "packaging/agenscan-model/agenscan_model").mkdir(parents=True)
-            for pin, final in (("1.0.0rc1", False), ("1.0.0.dev0", False), ("1.0.0a2", False), ("1.0.0b1", False),
-                               ("1.0.0", True), ("1.0.1", True)):
+            for pin in ("1.0.0rc1", "1.0.0.dev0", "1.0.0a2", "1.0.0b1", "1.0.0", "1.0.1"):
                 with self.subTest(pin):
                     (repo / "agenscan/classifier.py").write_text(f'PINNED_MANIFEST = ("{pin}", "ab")\n')
                     consts = load_script().read_constants(repo)
-                    self.assertEqual(consts["PINNED_MANIFEST"], (pin, "ab") if final else None)
+                    self.assertEqual(consts["PINNED_MANIFEST"], (pin, "ab"))
                     self.assertEqual(consts["pin_in_code"], (pin, "ab"))
 
     def test_core_only_when_classifier_or_model_package_is_absent(self):
@@ -629,20 +628,29 @@ class MainTests(unittest.TestCase):
         code, _ = self.run_main(fx, [fx.core_wheel()], "core")
         self.assertEqual(code, 0)
 
-    def test_rc_pin_runs_the_core_only_checks(self):
+    def test_rc_pin_runs_the_model_checks(self):
         fx = Fixture(self.tmp / "rc", model_version="1.0.0rc1")
-        whl = fx.core_wheel()
         d = "agenscan-1.0.0.dist-info/METADATA"
-        self.assertNotIn(b"agenscan-model", fx.core_files()[d])   # no model extra
-        self.assertEqual(self.mod.check_core_wheel(whl, fx.repo, fx.consts), [])
-        self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
-        code, out = self.run_main(fx, [whl], "core")
-        self.assertEqual(code, 0)
-        code, _ = self.run_main(fx, [whl], "model")
-        self.assertNotEqual(code, 0)                               # no model stage
-        with_extra = fx.core_files()[d] + (b'Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
-                                           b'Requires-Dist: agenscan-model==1.0.0rc1; extra == "model"\n')
-        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: with_extra}), fx.repo, fx.consts))
+        self.assertIn(b"agenscan-model==1.0.0rc1", fx.core_files()[d])   # the model extra follows the rc pin
+        self.assertEqual(self.mod.check_core_wheel(fx.core_wheel(), fx.repo, fx.consts), [])
+        rc = fx.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
+        self.assertEqual(self.mod.check_model_wheel(rc, fx.repo, fx.consts), [])
+        synthetic = Fixture(self.tmp / "rcsyn", model_version="1.0.0rc1", gate_set="synthetic")
+        whl = synthetic.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
+        self.assertEqual(self.mod.check_model_wheel(whl, synthetic.repo, synthetic.consts), [])   # rc: any gate
+        final = Fixture(self.tmp / "finsyn", gate_set="synthetic")
+        self.assertIn('gate.json gate_set must be "hand-labelled", got \'synthetic\'',
+                      self.mod.check_model_wheel(final.model_wheel(), final.repo, final.consts))
+        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
+        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))  # no extra
+
+    def test_final_version_needs_a_final_pin(self):
+        fx = Fixture(self.tmp / "rcfinal", model_version="1.0.0rc1")   # version 1.0.0, pin 1.0.0rc1
+        rc = fx.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_main(fx, [fx.core_wheel(), rc], "image", ["--index", "ghcr"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("is final, but the model pin 1.0.0rc1 is a pre-release", err.getvalue())
 
     def test_final_pin_still_needs_the_model_checks(self):
         fx = Fixture(self.tmp / "final")

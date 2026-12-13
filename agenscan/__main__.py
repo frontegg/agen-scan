@@ -88,7 +88,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="folder with bundles from the collector script")
     s.add_argument("--out", default="agen-scan-report", help="report folder (default: agen-scan-report)")
     s.add_argument("--model", choices=("on", "off"), default=None,
-                   help="the local model (default: on when it is installed, else the rules only)")
+                   help="the local model (default: on; the scan stops when it is not installed). "
+                        "off: the rules only, some categories are not scanned")
     s.add_argument("--model-dir", metavar="DIR", default=None,
                    help="load the local model from this folder (turns the model on)")
     s.add_argument("--pseudonymize-users", action="store_true", help="replace user names with stable pseudonyms")
@@ -337,8 +338,9 @@ def _model_usage_error(args, precheck: bool = False) -> str | None:
         return None
     if precheck and args.model_dir is not None and not os.path.isdir(args.model_dir):
         return f"error: the local model folder {args.model_dir} is not a folder. Check --model-dir, or use --model off."
-    if precheck and args.model == "on" and not classifier.installed(args.model_dir):
-        return f"error: the local model is not installed. {_install_it(_install_hint())}. Or use --model off."
+    if precheck and args.model != "off" and not classifier.installed(args.model_dir):  # default: on
+        return (f"error: the local model is not installed. {_install_it(_install_hint())}. Or use --model off "
+                f"(the rules only: {MODEL_ONLY} categories not scanned).")
     if precheck and classifier.installed(args.model_dir):  # load() runs: the same order of checks as load()
         try:
             problem = classifier.numpy_error()
@@ -376,13 +378,11 @@ def _choose_model(args, run: _Run):
     try:
         clf = classifier.load(args.model_dir)
     except classifier.ModelNotInstalled:
-        egress.model_started = False  # rules only from here: --model off would not help
-        if args.model == "on":
-            _err(f"error: the local model is not installed. {_install_it(hint)}. Or use --model off.")
-            return 2
-        _err(f"local model not installed: {MODEL_ONLY} categories not scanned, {RULES_ONLY} rules only. "
-             f"{_install_it(hint)}")
-        return None, "not_installed"
+        egress.model_started = False
+        # The model is the default: a scan never falls back to the rules only unless --model off says so.
+        _err(f"error: the local model is not installed. {_install_it(hint)}. Or use --model off "
+             f"(the rules only: {MODEL_ONLY} categories not scanned).")
+        return 2
     except classifier.ClassifierError as exc:
         _err(_load_error(exc, hint))
         return 2

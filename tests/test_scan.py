@@ -747,22 +747,15 @@ class CliTest(Base):
     NOT_INSTALLED = ('local model not installed: 6 categories not scanned, 3 rules only. '
                      'Install it: see "Local model" in README.md')
 
-    def test_default_without_model_runs_rules_only(self):
-        code, out, err = self.scan()
-        self.assertEqual(code, 0, err)
-        self.assertIn(self.NOT_INSTALLED, err)
-        doc = self.doc()
-        self.assertFalse(doc["model"]["enabled"])
-        self.assertEqual(doc["model"]["reason"], "not_installed")
-        self.assertEqual(doc["summary"]["by_category"]["hr_data"]["reason"], "not_installed")
-        self.assertIn("Not scanned. Install agenscan[model] for the local model.", self.text("report.html"))
-
-    def test_model_on_without_model_exits_2(self):
-        code, _, err = self.scan("--model", "on")
-        self.assertEqual(code, 2)
-        self.assertIn('error: the local model is not installed. Install it: see "Local model" in README.md. '
-                      'Or use --model off.', err)
-        self.assertTrue(self.no_report())
+    def test_default_without_model_exits_2(self):
+        # The model is the default: no silent fall back to the rules only.
+        for args in ((), ("--model", "on")):
+            with self.subTest(args):
+                code, _, err = self.scan(*args)
+                self.assertEqual(code, 2)
+                self.assertIn('error: the local model is not installed. Install it: see "Local model" in README.md. '
+                              'Or use --model off (the rules only: 6 categories not scanned).', err)
+                self.assertTrue(self.no_report())
 
     def test_model_without_numpy_exits_2(self):
         with self.installed_model(self.model_dir()), mock.patch.dict(sys.modules, {"numpy": None}):
@@ -858,7 +851,7 @@ class CliTest(Base):
 
     def test_memory_error_names_stage(self):
         with mock.patch("agenscan.readers.claude_export.read", side_effect=MemoryError):
-            code, _, err = self.scan()
+            code, _, err = self.scan("--model", "off")
         self.assertEqual(code, 2)
         self.assertIn("out of memory while reading the export (", err)
         self.assertNotIn("--model off", err)
@@ -1051,7 +1044,7 @@ class CliTest(Base):
     def test_install_hint_dev_points_to_readme(self):
         with mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
             code, _, err = self.scan()
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, 2, err)
         self.assertIn('Install it: see "Local model" in README.md', err)
         self.assertNotIn("pipx", err)
 
@@ -1059,7 +1052,7 @@ class CliTest(Base):
         with mock.patch.object(agenscan, "__version__", "1.0.1"), \
                 mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0", "ab" * 32)):
             code, _, err = self.scan()
-            self.assertEqual(code, 0, err)
+            self.assertEqual(code, 2, err)
             self.assertIn("pipx install --force 'agenscan[model]==1.0.1'", err)
             self.assertIn("uvx --from 'agenscan[model]==1.0.1' agen-scan", err)
             self.assertNotIn("==1.0.0'", err)
@@ -1074,7 +1067,7 @@ class CliTest(Base):
     def test_wrapper_hint(self):
         os.environ["AGEN_SCAN_WRAPPER"] = "1"
         code, _, err = self.scan()
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, 2, err)
         hint = err.split("Install it with: ", 1)[1].splitlines()[0]
         self.assertIn("venv", hint)
         self.assertIn("AGEN_SCAN_PYTHON", hint)
@@ -1152,8 +1145,7 @@ class CliTest(Base):
         self.assertNotIn("could not score", err)
 
     def test_credentials_row_has_no_model_detector(self):
-        for name, args, patches in (("not installed", [], contextlib.nullcontext),
-                                    ("off", ["--model", "off"], contextlib.nullcontext),
+        for name, args, patches in (("off", ["--model", "off"], contextlib.nullcontext),
                                     ("fixture model", [], self.stub)):
             with self.subTest(name), patches():
                 code, _, err = self.scan(*args)

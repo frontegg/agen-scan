@@ -7,8 +7,9 @@ name: image
 # - When __version__ is a new final version (no git tag v<version> yet), that push also publishes
 #   <version> and latest, once, after approval in the ghcr environment. The git tag v<version>, made before the
 #   push, claims the version: a later push, or one that waited at the same time, publishes sha-<commit> only.
-# The model weights are not in git: the model wheel comes from the GitHub release model-v<pin version>
-# and must match PINNED_MANIFEST (verify_release.py). The core wheel is built here from the commit.
+# Every image has the local model (the scan default). The weights are not in git: the model wheel comes from the
+# GitHub release model-v<pin version>, also a pre-release pin, and must match PINNED_MANIFEST (verify_release.py).
+# A version release needs a final pin. The core wheel is built here from the commit.
 
 on:
   pull_request:
@@ -38,7 +39,6 @@ jobs:
         id: plan
         run: python .github/scripts/image_plan.py --repo . | tee -a "$GITHUB_OUTPUT"
       - name: Get the pinned model wheel
-        if: steps.plan.outputs.model != ''
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ steps.plan.outputs.model }}
@@ -59,7 +59,8 @@ jobs:
         run: |
           rm -rf dist-local && mkdir dist-local && cp out/dist/*.whl dist-local/
           echo "core=$(cd dist-local && ls agenscan-*.whl)" >> "$GITHUB_OUTPUT"
-          if ls dist-local/agenscan_model-*.whl >/dev/null 2>&1; then echo "extra=model" >> "$GITHUB_OUTPUT"; else echo "extra=" >> "$GITHUB_OUTPUT"; fi
+          ls dist-local/agenscan_model-*.whl >/dev/null 2>&1 || { echo "no model wheel: every image has the local model" >&2; exit 1; }
+          echo "extra=model" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -77,11 +78,13 @@ jobs:
         run: |
           mkdir -p /tmp/agen-fx /tmp/agen-report && chmod 777 /tmp/agen-report
           python -c 'from tests import fixtures as fx; fx.claude_export("/tmp/agen-fx")'
-          docker run --rm --network none agen-scan:test --version
+          docker run --rm --network none agen-scan:test --version | tee /tmp/agen-version
+          grep -q '^agenscan-model ' /tmp/agen-version   # the image has the local model
           docker run --rm --network none --read-only --cap-drop ALL \
             -v /tmp/agen-fx:/input:ro -v /tmp/agen-report:/report \
             agen-scan:test scan --claude-export /input/export.zip --out /report
           test -s /tmp/agen-report/report.html
+          python -c 'import json,sys; m=json.load(open("/tmp/agen-report/findings.json"))["model"]; sys.exit(0 if m["enabled"] else "the scan ran without the model")'
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -116,7 +119,8 @@ jobs:
           (cd release && sha256sum --check --strict SHA256SUMS)
           rm -rf dist-local && mkdir dist-local && cp release/dist/*.whl dist-local/
           echo "core=$(cd dist-local && ls agenscan-*.whl)" >> "$GITHUB_OUTPUT"
-          if ls dist-local/agenscan_model-*.whl >/dev/null 2>&1; then echo "extra=model" >> "$GITHUB_OUTPUT"; else echo "extra=" >> "$GITHUB_OUTPUT"; fi
+          ls dist-local/agenscan_model-*.whl >/dev/null 2>&1 || { echo "no model wheel: every image has the local model" >&2; exit 1; }
+          echo "extra=model" >> "$GITHUB_OUTPUT"
       # The git tag v<version> is the claim on a version. Creating a ref is atomic: of two runs only one gets it.
       # The build job planned release=true when there was no tag; a push that landed while a release waited
       # for approval planned the same. Here, at run time, only the claimant publishes <version> and latest.

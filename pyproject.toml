@@ -12,6 +12,11 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = []
 
+# The local model, on by default (a scan without it needs --model off). The image always installs it.
+# agenscan-model must equal the PINNED_MANIFEST version (verify_release.py checks the built wheel).
+[project.optional-dependencies]
+model = ["numpy>=1.26,<3", "agenscan-model==1.0.0rc1"]
+
 [project.scripts]
 agen-scan = "agenscan.__main__:main"
 

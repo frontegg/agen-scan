@@ -1,9 +1,9 @@
 """Print the image plan for image.yml as GITHUB_OUTPUT lines: version, model, release.
 
-version: agenscan.__version__. model: the pinned model version when the pin is final (the build needs
-that wheel from the GitHub release model-v<model>), else empty (rules-only image). release: "true" when
-version is final and there is no tag v<version> yet, or that tag is on this commit (its own claim, on a
-re-run): the push publishes <version> once. Reads the code as text (verify_release.read_constants), never imports it.
+version: agenscan.__version__. model: the pinned model version, also a pre-release pin (the build needs
+that wheel from the GitHub release model-v<model>); no pin fails: the image always has the model. release:
+"true" when version and pin are final and there is no tag v<version> yet, or that tag is on this commit (its
+own claim, on a re-run): the push publishes <version> once. Reads the code as text (verify_release.read_constants), never imports it.
 """
 import argparse
 import importlib.util
@@ -37,9 +37,13 @@ def main(argv=None) -> int:
     owner = commit(f"refs/tags/v{version}")
     # No tag: a new version. A tag on HEAD: this commit's own claim (a re-run, also "Re-run all jobs",
     # after a failed push): plan it as a release again; the publish job finds what is pushed already.
-    release = final and (owner is None or owner == commit("HEAD"))
+    if not pinned:
+        print("no PINNED_MANIFEST: the image always has the local model", file=sys.stderr)
+        return 1
+    # A version release needs a final model too: an rc pin goes into sha-<commit> images only.
+    release = final and bool(verify.FINAL_VERSION.fullmatch(pinned[0])) and (owner is None or owner == commit("HEAD"))
     print(f"version={version}")
-    print(f"model={pinned[0] if pinned else ''}")
+    print(f"model={pinned[0]}")
     print(f"release={'true' if release else 'false'}")
     return 0
 

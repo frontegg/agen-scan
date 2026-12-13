@@ -427,16 +427,16 @@ class EgressTest(unittest.TestCase):
             self.assertEqual(code, 4, err)
             self.assertIn(EXIT_4, err)
             self.assertNotIn("--model off", err)
-        with self.subTest("default, model not installed: rules only"):
+        with self.subTest("default, model not installed: the scan stops before it reads"):
             def not_installed(model_dir):
                 raise classifier.ModelNotInstalled("not installed")
             args = ["scan", "--claude-export", fx.claude_export(self.tmp.name), "--out", self.out]
             with self.reader(), mock.patch.object(classifier, "load", not_installed), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 code = main(args)
-            self.assertEqual(code, 4, err.getvalue())
-            self.assertIn("local model not installed", err.getvalue())
-            self.assertNotIn(MODEL_OFF, err.getvalue())
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertIn("error: the local model is not installed", err.getvalue())
+            self.assertNotIn(EXIT_4, err.getvalue())
         with self.subTest("inside load(): the numpy import"):
             with mock.patch.object(classifier, "_import_numpy", lookup):
                 code, err = self.scan(model=True)
