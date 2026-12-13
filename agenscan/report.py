@@ -270,7 +270,7 @@ def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int
         "connectors": result.connectors, "hosts": dict(list(result.hosts.items())[:max_hosts]),
         "hosts_omitted": max(0, len(result.hosts) - max_hosts), "forensic": forensic,
         # The scan options that change the result, for the command line in the report (no paths).
-        "scan_options": {k: bool((options or {}).get(k)) for k in SCAN_OPTIONS},
+        "scan_options": _scan_options(options or {}),
         # `top` is for the forensic page only: findings.json does not hold it.
         "findings": [{k: v for k, v in asdict(f).items() if k != "top"} for f in result.findings],
         "html_findings_omitted": max(0, len(result.findings) - max_findings),
@@ -305,7 +305,16 @@ def _split_input(name: str) -> tuple[str, str]:
     return (label, rest) if sep and label in INPUT_FLAGS else ("", str(name))
 
 
-SCAN_OPTIONS = ("model_off", "model_dir", "pseudonymize_users", "fetch_claude")
+SCAN_OPTIONS = ("model_off", "model_dir", "pseudonymize_users", "fetch_claude", "no_sessions")
+FETCH_LIMITS = ("since_days", "max_chats")  # whole numbers or None
+
+
+def _scan_options(options: dict) -> dict:
+    out = {k: bool(options.get(k)) for k in SCAN_OPTIONS}
+    for k in FETCH_LIMITS:
+        v = options.get(k)
+        out[k] = v if isinstance(v, int) and not isinstance(v, bool) else None
+    return out
 
 
 def _command(doc: dict) -> tuple[str, str]:
@@ -320,6 +329,12 @@ def _command(doc: dict) -> tuple[str, str]:
         if label:
             flag = "--fetch-claude" if label == "claude_api" and opts.get("fetch_claude") else INPUT_FLAGS[label]
             parts += [("flag", flag), ("", f"<{value}>" if opts.get("pseudonymize_users") else shlex.quote(value))]
+    if opts.get("fetch_claude"):  # the fetch filters change which chats are in the scan
+        for key, flag in (("since_days", "--since-days"), ("max_chats", "--max-chats")):
+            if isinstance(opts.get(key), int):
+                parts += [("flag", flag), ("", str(opts[key]))]
+        if opts.get("no_sessions"):
+            parts.append(("flag", "--no-sessions"))
     if opts.get("model_off"):
         parts += [("flag", "--model"), ("", "off")]
     if opts.get("model_dir"):

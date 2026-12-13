@@ -186,10 +186,10 @@ class ReportTest(Base):
         doc = self.doc()
         doc["inputs"] = ["claude_api: input 1", "chatgpt_export: input 1"]
         doc["scan_options"] = {"model_off": True, "model_dir": False, "pseudonymize_users": True,
-                               "fetch_claude": True}
+                               "fetch_claude": True, "since_days": 30, "max_chats": None, "no_sessions": True}
         html = report.to_html(doc)
         self.assertIn("paths not shown: agen-scan scan --fetch-claude &lt;input 1&gt; --chatgpt-export "
-                      "&lt;input 1&gt; --model off --pseudonymize-users\"", html)
+                      "&lt;input 1&gt; --since-days 30 --no-sessions --model off --pseudonymize-users\"", html)
         doc["scan_options"] = {"model_dir": True}
         doc["inputs"] = ["claude_api: dump"]
         self.assertIn("paths not shown: agen-scan scan --claude-api-dump dump --model-dir &lt;dir&gt;\"",
@@ -406,8 +406,9 @@ class WriteTest(Base):
         code, err = self.scan("--pseudonymize-users")
         self.assertEqual(code, 0, err)
         with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh)["scan_options"], {"model_off": True, "model_dir": False,
-                                                             "pseudonymize_users": True, "fetch_claude": False})
+            self.assertEqual(json.load(fh)["scan_options"], {
+                "model_off": True, "model_dir": False, "pseudonymize_users": True, "fetch_claude": False,
+                "no_sessions": False, "since_days": None, "max_chats": None})
         with open(os.path.join(self.out, "report.html"), encoding="utf-8") as fh:
             html = fh.read()
         self.assertIn("agen-scan scan --claude-export &lt;input 1&gt; --model off --pseudonymize-users\"", html)
@@ -1700,7 +1701,7 @@ class OpenReportTests(unittest.TestCase):
                 mock.patch.object(cli.sys.stdout, "isatty", return_value=tty), \
                 mock.patch.object(cli.sys.stderr, "isatty", return_value=tty), \
                 mock.patch.object(cli.subprocess, "Popen") as popen:
-            if isinstance(exit_status, Exception):
+            if isinstance(exit_status, BaseException):
                 popen.return_value.wait.side_effect = exit_status
             else:
                 popen.return_value.wait.return_value = exit_status
@@ -1720,10 +1721,35 @@ class OpenReportTests(unittest.TestCase):
             popen = self._run(out, platform="linux", env={"DISPLAY": ":0"}, which="/usr/bin/xdg-open")
             self.assertEqual(popen.call_args[0][0], ["/usr/bin/xdg-open", path])
             self.assertIn("opened", self.err)
-            # the opener still runs after the wait: it started the browser in the foreground
-            import subprocess
-            self._run(out, exit_status=subprocess.TimeoutExpired("open", 10))
-            self.assertIn("opened", self.err)
+            self.assertTrue(popen.call_args[1]["start_new_session"])  # Ctrl-C does not stop the browser
+            # still running after the wait, or Ctrl-C during it: not checked, a note, no traceback
+            for status in (subprocess.TimeoutExpired("open", 5), KeyboardInterrupt()):
+                self._run(out, exit_status=status)
+                self.assertEqual(self.err, f"note: the report may still be opening. If not, open {path} in a browser.\n")
+
+    def _run_windows(self, out, startfile_error=None, **kw):
+        import agenscan.__main__ as cli
+        calls = []
+
+        def startfile(path):
+            calls.append(path)
+            if startfile_error:
+                raise startfile_error
+        with mock.patch.object(cli.os, "startfile", startfile, create=True):
+            popen = self._run(out, platform="win32", **kw)
+        self.assertFalse(popen.called)  # Windows never starts a process
+        return calls
+
+    def test_windows_opens_with_startfile(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "report.html"), "w").close()
+            path = os.path.join(os.path.abspath(out), "report.html")
+            self.assertEqual(self._run_windows(out), [path])
+            self.assertEqual(self.err, f"opened {path}\n")
+            self.assertEqual(self._run_windows(out, startfile_error=OSError("no handler")), [path])
+            self.assertEqual(self.err, f"note: cannot open the report. Open {path} in a browser.\n")
+            self.assertEqual(self._run_windows(out, no_open=True), [])
+            self.assertEqual(self._run_windows(out, env={"CI": "1"}), [])
 
     def test_a_failed_open_is_a_note(self):
         with tempfile.TemporaryDirectory() as out:

@@ -521,7 +521,8 @@ def _guarded_scan(args, run: _Run) -> int:
              f"messages (first error: {next(iter(model['error_types']))}).")
     run.step("writing the report")
     options = {"model_off": args.model == "off", "model_dir": args.model_dir is not None,
-               "pseudonymize_users": bool(args.pseudonymize_users), "fetch_claude": bool(args.fetch_claude)}
+               "pseudonymize_users": bool(args.pseudonymize_users), "fetch_claude": bool(args.fetch_claude),
+               "since_days": args.since_days, "max_chats": args.max_chats, "no_sessions": bool(args.no_sessions)}
     doc = report.build(result, read_stats, inputs, forensic=args.forensic, options=options)
     counts: dict = {}
     lab = os.path.join(args.out, "forensic")
@@ -852,7 +853,7 @@ def main(argv=None) -> int:
     return _other_command(args)
 
 
-OPEN_WAIT = 10  # seconds to wait for the opener's exit status
+OPEN_WAIT = 5  # seconds to wait for the opener's exit status
 
 
 def _opener(path: str):
@@ -889,8 +890,9 @@ def _open_report(args, code: int) -> None:
         if cmd is None:
             return
         try:
+            # Its own session: a Ctrl-C here, or closing the terminal later, does not stop the browser.
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             _err(note)
             return
@@ -899,8 +901,10 @@ def _open_report(args, code: int) -> None:
             if proc.wait(timeout=OPEN_WAIT) != 0:
                 _err(note)
                 return
-        except subprocess.TimeoutExpired:
-            pass  # still running: the opener started the browser in the foreground
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Still running (the browser in the foreground), or Ctrl-C: not checked. The scan stays exit 0.
+            _err(f"note: the report may still be opening. If not, open {path} in a browser.")
+            return
     print(f"opened {path}", file=sys.stderr)
 
 
