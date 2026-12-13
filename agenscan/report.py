@@ -314,6 +314,8 @@ def _scan_options(options: dict) -> dict:
     for k in FETCH_LIMITS:
         v = options.get(k)
         out[k] = v if isinstance(v, int) and not isinstance(v, bool) else None
+    fetched = options.get("fetched_input")
+    out["fetched_input"] = fetched if isinstance(fetched, str) else None
     return out
 
 
@@ -327,7 +329,8 @@ def _command(doc: dict) -> tuple[str, str]:
     for name in doc.get("inputs") or []:
         label, value = _split_input(name)
         if label:
-            flag = "--fetch-claude" if label == "claude_api" and opts.get("fetch_claude") else INPUT_FLAGS[label]
+            # Only the folder this run fetched was --fetch-claude; another dump stays --claude-api-dump.
+            flag = "--fetch-claude" if name == opts.get("fetched_input") else INPUT_FLAGS[label]
             parts += [("flag", flag), ("", f"<{value}>" if opts.get("pseudonymize_users") else shlex.quote(value))]
     if opts.get("fetch_claude"):  # the fetch filters change which chats are in the scan
         for key, flag in (("since_days", "--since-days"), ("max_chats", "--max-chats")):

@@ -484,6 +484,7 @@ def _guarded_scan(args, run: _Run) -> int:
     if args.claude_api_dump:
         readers += [(claude_api_dump.read, p, "claude_api") for p in args.claude_api_dump]
     streams, read_stats, inputs, user_records = [], {}, [], 0
+    fetched_input = None  # the report name of the folder this run fetched (--fetch-claude), if any
     for fn, path, label in readers:
         try:
             records, stats = fn(path)
@@ -496,6 +497,8 @@ def _guarded_scan(args, run: _Run) -> int:
             read_stats[name]["warnings"] = [re.sub(r"^\S+@\S+: ", "one device: ", w)
                                             for w in read_stats[name]["warnings"]]
         inputs.append(name)
+        if label == "claude_api" and run.fetched and path == run.fetched:
+            fetched_input = name
         streams.append(records)
         user_records += stats.user_records
         print(f"read {name}: {stats.records} records, {stats.conversations} conversations, "
@@ -522,6 +525,7 @@ def _guarded_scan(args, run: _Run) -> int:
     run.step("writing the report")
     options = {"model_off": args.model == "off", "model_dir": args.model_dir is not None,
                "pseudonymize_users": bool(args.pseudonymize_users), "fetch_claude": bool(args.fetch_claude),
+               "fetched_input": fetched_input,
                "since_days": args.since_days, "max_chats": args.max_chats, "no_sessions": bool(args.no_sessions)}
     doc = report.build(result, read_stats, inputs, forensic=args.forensic, options=options)
     counts: dict = {}

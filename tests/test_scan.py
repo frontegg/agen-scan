@@ -184,12 +184,15 @@ class ReportTest(Base):
 
     def test_command_line_shows_the_options_that_change_the_result(self):
         doc = self.doc()
-        doc["inputs"] = ["claude_api: input 1", "chatgpt_export: input 1"]
+        doc["inputs"] = ["claude_api: input 1", "chatgpt_export: input 1", "claude_api: input 2"]
         doc["scan_options"] = {"model_off": True, "model_dir": False, "pseudonymize_users": True,
-                               "fetch_claude": True, "since_days": 30, "max_chats": None, "no_sessions": True}
+                               "fetch_claude": True, "since_days": 30, "max_chats": None, "no_sessions": True,
+                               "fetched_input": "claude_api: input 2"}
         html = report.to_html(doc)
-        self.assertIn("paths not shown: agen-scan scan --fetch-claude &lt;input 1&gt; --chatgpt-export "
-                      "&lt;input 1&gt; --since-days 30 --no-sessions --model off --pseudonymize-users\"", html)
+        # an existing dump stays --claude-api-dump; only the fetched folder is --fetch-claude
+        self.assertIn("paths not shown: agen-scan scan --claude-api-dump &lt;input 1&gt; --chatgpt-export "
+                      "&lt;input 1&gt; --fetch-claude &lt;input 2&gt; --since-days 30 --no-sessions --model off "
+                      "--pseudonymize-users\"", html)
         doc["scan_options"] = {"model_dir": True}
         doc["inputs"] = ["claude_api: dump"]
         self.assertIn("paths not shown: agen-scan scan --claude-api-dump dump --model-dir &lt;dir&gt;\"",
@@ -408,7 +411,7 @@ class WriteTest(Base):
         with open(os.path.join(self.out, "findings.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["scan_options"], {
                 "model_off": True, "model_dir": False, "pseudonymize_users": True, "fetch_claude": False,
-                "no_sessions": False, "since_days": None, "max_chats": None})
+                "no_sessions": False, "since_days": None, "max_chats": None, "fetched_input": None})
         with open(os.path.join(self.out, "report.html"), encoding="utf-8") as fh:
             html = fh.read()
         self.assertIn("agen-scan scan --claude-export &lt;input 1&gt; --model off --pseudonymize-users\"", html)

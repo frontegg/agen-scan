@@ -328,6 +328,19 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("stopped at --max-chats 3", manifest["notes"])
         with open(os.path.join(out, "findings.json"), encoding="utf-8") as fh:
             self.assertEqual(set(json.load(fh)["totals"]["by_source"]), {"claude_api", "chatgpt_export"})
+        with open(os.path.join(out, "report.html"), encoding="utf-8") as fh:
+            self.assertIn("paths not shown: agen-scan scan --chatgpt-export chatgpt-export.zip --fetch-claude mix-dump "
+                          "--since-days 30 --max-chats 3 --no-sessions --model off\"", fh.read())
+        # An existing dump and a new fetch: the report keeps each input's own flag.
+        dump2, out2 = self.path("mix-dump2"), self.path("mix-report2")
+        with synthetic.MockClaudeApi(self.world) as api:
+            proc = _cli("scan", "--claude-api-dump", dump, "--fetch-claude", dump2, "--max-chats", "1",
+                        "--model", "off", "--out", out2,
+                        env=_env(**{KEY_ENV: self.world.api_key, "AGEN_SCAN_API_BASE": api.base_url}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(out2, "report.html"), encoding="utf-8") as fh:
+            self.assertIn("paths not shown: agen-scan scan --claude-api-dump mix-dump --fetch-claude mix-dump2 "
+                          "--max-chats 1 --model off\"", fh.read())
 
     def test_fetch_options_need_fetch_claude(self):
         export = synthetic.write_claude_export(synthetic.make_world(size=2), self.path("opts"))
