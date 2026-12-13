@@ -238,23 +238,13 @@ def _check_metadata(whl, meta, expected_name):
 
 
 def _long_description(meta):
-    """The long description of METADATA: the body after the blank line that ends the headers (Metadata 2.1+),
-    else the folded Description header (continuation lines start with 8 spaces or 7 spaces and "|")."""
-    body = meta.get_payload()
-    if isinstance(body, str) and body.strip():
-        return body
-    value = meta.get("Description")
-    if value is None:
+    """The long description of METADATA: the body after the blank line that ends the headers, as setuptools
+    writes it and twine uploads it unchanged. A folded Description header is not taken: the upload keeps its
+    continuation prefixes, so PyPI would not show the README as it is."""
+    if meta.get("Description") is not None:
         return None
-    lines = str(value).split("\n")
-    out = [lines[0]]
-    for line in lines[1:]:
-        if line.startswith("       |"):
-            line = line[8:]
-        elif line.startswith(" " * 8):
-            line = line[8:]
-        out.append(line)
-    return "\n".join(out)
+    body = meta.get_payload()
+    return body if isinstance(body, str) and body.strip() else None
 
 
 def _check_readme(meta, repo: Path):

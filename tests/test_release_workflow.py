@@ -513,11 +513,13 @@ class WheelCheckTests(unittest.TestCase):
         self.assertEqual(self.check_core(fx, fx.core_wheel()), [])               # body form, as setuptools writes
         meta = fx.core_files()[d]
         headers = meta.split(b"\n\n", 1)[0] + b"\n"
-        folded = b"Description: " + fx.readme.rstrip(b"\n").replace(b"\n", b"\n        ") + b"\n"
-        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: headers + folded})), [])   # Description field
-        piped = b"Description: " + fx.readme.rstrip(b"\n").replace(b"\n", b"\n       |") + b"\n"
-        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: headers + piped})), [])
         problem = "the wheel's README differs from README.md at the release commit"
+        # A folded Description header: twine uploads it with its continuation prefixes, so PyPI shows another text.
+        for prefix in (b"\n        ", b"\n       |"):
+            folded = b"Description: " + fx.readme.rstrip(b"\n").replace(b"\n", prefix) + b"\n"
+            with self.subTest(prefix):
+                self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers + folded})))
+                self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers + folded + b"\n" + fx.readme})))
         stale = headers + b"\n" + b"# AgenScan\n\nThe old README.\n"
         self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: stale})))
         self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers})))   # no description at all
