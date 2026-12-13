@@ -93,7 +93,7 @@ with `--network none`, or airplane mode.
   manifest. A changed or older model folder stops the scan (exit 2).
 - It never downloads a file.
 - The `model` extra adds numpy and `agenscan-model` only. numpy is a range
-  (`numpy>=1.26,<3`) with no hash pin on a host install. The image pins numpy by
+  (`numpy>=1.26,<3`) with no hash pin in an install without Docker. The image pins numpy by
   hash.
 
 ## Values, masks and hashes

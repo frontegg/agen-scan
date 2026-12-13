@@ -67,8 +67,8 @@ with exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 
 ### agen-scan fetch-export
 
-Get the ZIP parts of the Claude export from a download manifest: a JSON file
-with a `data_files` list, one link for each part. The Claude help page
+**Experimental.** Get the ZIP parts of the Claude export from a download
+manifest: a JSON file with a `data_files` list, one link for each part. The Claude help page
 (last checked 2026-12-13) does not describe this file, and the scan does not
 need it: you can always download every part from the email link by hand. Use
 `fetch-export` when you have such a file.
@@ -210,6 +210,9 @@ it again.
   stays in `--out`, and users after it in the same run get no bundle. Make a
   new URL and run again.
 - The paths are fixed: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are not followed.
+- It copies only from a fixed allowlist of paths. As root it follows symlinks in
+  a user's home: a `~/.claude` or `~/.codex` that is a symlink is read where it
+  points, with root's access. It still copies only `*.jsonl` transcript files.
   As root on Linux, `/root` is not collected (only `/Users/*` and `/home/*`).
 - macOS and Linux: every bundle is mode 0600, and one that root wrote is owned
   by root. Copy it with `sudo` and `chown` it to the user that runs the scan.
@@ -361,7 +364,7 @@ docker load -i agen-scan-1.0.0-rc1.tar
 To save the image for another architecture, add `--platform linux/amd64` (or
 `linux/arm64`) to `docker pull`.
 
-For a host install, download the wheels on a computer with internet, copy the
+For an install without Docker, download the wheels on a computer with internet, copy the
 folder, and install with no index:
 
 ```sh
@@ -396,7 +399,7 @@ export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0-rc1     # there is no latest tag
 export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)   # Linux
 mkdir -p input agen-scan-report
 docker compose pull scan
-docker compose run --rm scan --claude-export /input/export
+docker compose run --rm scan --claude-export /input/export   # the report goes to ./agen-scan-report
 docker compose --profile tools run --rm inspect /input/export
 ```
 

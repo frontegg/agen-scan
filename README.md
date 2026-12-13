@@ -9,8 +9,8 @@ Find the secrets, personal data and confidential material that your
 organization sent to Claude and ChatGPT. The scan runs on your computer, with no
 network, and writes one HTML report.
 
-- **Inputs:** the Claude export, the Claude Enterprise Compliance API, ChatGPT
-  data exports, and Claude Code and Codex transcripts from each device.
+- **Inputs:** the Claude export, the Compliance API (Claude Enterprise), ChatGPT
+  exports, and Claude Code and Codex transcripts from each device.
 - **Detection:** open rules, plus a small local model on one CPU core. No AI
   service sees the data.
 - **Output:** a CISO dashboard with a risk score, an action plan and a link
@@ -31,19 +31,19 @@ see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1
 
 - [Try it with demo data (about 2 minutes)](#try-it-with-demo-data-about-2-minutes)
 - [Quick start](#quick-start)
-- [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#claude-enterprise-compliance-api),
-  [ChatGPT](#chatgpt-data-export), [Device collector](#device-collector)
+- [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#compliance-api),
+  [ChatGPT export](#chatgpt-export), [Device collector](#device-collector)
 - [Combine sources](#combine-sources)
 - [Read the report](#read-the-report)
 - [Clean up after the scan](#clean-up-after-the-scan)
-- [Install on the host (no Docker)](#install-on-the-host-no-docker)
+- [Install without Docker](#install-without-docker)
 - [When it fails](#when-it-fails)
 - [Safety in short](#safety-in-short)
 - [Documentation and support](#documentation-and-support)
 
 ## Try it with demo data (about 2 minutes)
 
-No real data. You need Docker (running), `git` and Python 3.8 or later.
+No real data. You need Docker (running), `git` and Python 3.9 or later.
 
 **macOS and Linux:**
 
@@ -112,7 +112,8 @@ function agen_scan_docker {
 mkdir -p input report          # PowerShell: mkdir -Force input, report
 ```
 
-**3. Scan.** Give the input flag of your source. Paths start with `/input/`:
+**3. Scan.** Give the input flag of your source. Paths start with `/input/`.
+For another source, use step 3 of its section below:
 
 ```sh
 agen_scan_docker scan --claude-export /input/export --out /report
@@ -123,21 +124,18 @@ Findings do not change the exit code.
 
 - Keep `input` and `report` out of a synced folder (iCloud, OneDrive,
   Dropbox): the input holds prompt text.
-- Docker Desktop: give it 6 GB of memory or more. CI scan-tests amd64 only.
-- For CI or a regulated run, pin the digest, not the tag:
-  [Pin by digest](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#pin-by-digest).
+- Docker Desktop: give it 6 GB of memory or more. The image is multi-arch
+  (amd64 and arm64, so Apple Silicon works). CI runs the scan test on amd64 only.
+- For CI or a regulated run, pin the digest, not the tag: [Pin by digest](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#pin-by-digest).
 
 ## Pick your data source
 
 | Source | Plan | Who gets the data | Scan flag | Covers |
 |---|---|---|---|---|
 | [Claude export](#claude-export) | Team, Enterprise | Primary Owner | `--claude-export` | Conversations, attached file text, project instructions and documents. No Claude Code. |
-| [Compliance API](#claude-enterprise-compliance-api) (Experimental) | Enterprise, Claude Platform | An Owner makes a key | `--claude-api-dump` | Conversations, and Claude Code and Cowork sessions that ran on users' computers. No projects, no cloud sessions. |
-| [ChatGPT export](#chatgpt-data-export) (Experimental) | ChatGPT personal, some Edu | Each user | `--chatgpt-export` | The conversations of one account |
+| [Compliance API](#compliance-api) (Experimental) | Enterprise, Claude Platform | An Owner makes a key | `--claude-api-dump` | Conversations, and Claude Code and Cowork sessions that ran on users' computers. No projects, no cloud sessions. Not with the export: see [Combine sources](#combine-sources). |
+| [ChatGPT export](#chatgpt-export) (Experimental) | ChatGPT personal, some Edu | Each user | `--chatgpt-export` | The conversations of one account |
 | [Device collector](#device-collector) | Any | Admin (MDM or by hand) | `--device-bundles` | Claude Code and Codex transcripts on each device |
-
-For one Claude organization, use the export **or** the Compliance API, not
-both: the scan does not remove duplicates.
 
 ### Claude export
 
@@ -150,8 +148,7 @@ custom role with the Privacy permission "Can manage").
    only once, and needs you to be signed in.
 
 A large export comes in more than one ZIP part. Items deleted before the
-export are not in it. Source, checked 2026-12-13:
-[Export your organization's data](https://support.claude.com/en/articles/13346720-export-your-organization-s-data).
+export are not in it. Source, checked 2026-12-13: [Export your organization's data](https://support.claude.com/en/articles/13346720-export-your-organization-s-data).
 
 **Step 2: put it in ./input.** Save every ZIP part in `./input/export/`
 (`mkdir -p input/export report`). Do not unzip the parts. An older single-ZIP
@@ -166,23 +163,23 @@ never `/input`.
 agen_scan_docker scan --claude-export /input/export --out /report
 ```
 
-### Claude Enterprise Compliance API
+### Compliance API
 
 **Experimental:** tested against a mock of the public API, not a live
 organization.
 
 **Step 1: get a key.** The Primary Owner turns on the Compliance API once.
-Then an Owner makes a key in claude.ai, at **Organization settings > API >
+Then an Owner makes a Compliance Access Key in claude.ai, at **Organization settings > API >
 Create key** (with Centralized Management: admin.claude.com > API keys).
 
-- Give it read access to chats, sessions and the user list. The fetch only
-  reads. Without the user list, it still works and the report shows user IDs.
+- Select every read permission the form offers (the fetch only reads).
+  Without the user list, it still works and the report shows user IDs.
+- The API can cover several organizations under a parent. Do not also scan an
+  export of an organization the key covers.
 - Use a Compliance Access Key from claude.ai. A Claude Console Admin API key
   reaches only the Activity Feed, so the fetch fails.
 
-Sources, checked 2026-12-13:
-[Access the Compliance API](https://support.claude.com/en/articles/13015708-access-the-compliance-api),
-[Compliance API docs](https://platform.claude.com/docs/en/manage-claude/compliance-api).
+Sources, checked 2026-12-13: [Access the Compliance API](https://support.claude.com/en/articles/13015708-access-the-compliance-api), [Compliance API docs](https://platform.claude.com/docs/en/manage-claude/compliance-api).
 
 **Step 2: fetch into ./input.** This step needs the internet. It talks to
 `api.anthropic.com` only. Type the key so it stays out of your shell history:
@@ -197,21 +194,29 @@ docker run --rm -e ANTHROPIC_COMPLIANCE_ACCESS_KEY --read-only --cap-drop ALL \
 unset ANTHROPIC_COMPLIANCE_ACCESS_KEY
 ```
 
-PowerShell 7: set the key with
-`$env:ANTHROPIC_COMPLIANCE_ACCESS_KEY = Read-Host -MaskInput "Key"`, run the same
-`docker run` (with backticks, without `--user`), then
-`Remove-Item Env:ANTHROPIC_COMPLIANCE_ACCESS_KEY`. Windows PowerShell 5.1:
-[set the key](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#agen-scan-fetch-claude).
+```powershell
+# PowerShell 7
+mkdir -Force input, report
+$env:ANTHROPIC_COMPLIANCE_ACCESS_KEY = Read-Host -MaskInput 'Key'
+docker run --rm -e ANTHROPIC_COMPLIANCE_ACCESS_KEY --read-only --cap-drop ALL `
+  --security-opt no-new-privileges `
+  -v "${PWD}/input:/input" `
+  frontegg/agen-scan:1.0.0-rc1 fetch-claude --out /input/claude-api --since-days 90
+Remove-Item Env:ANTHROPIC_COMPLIANCE_ACCESS_KEY
+```
+
+Windows PowerShell 5.1 has no `-MaskInput`: [set the key](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#agen-scan-fetch-claude).
 
 It ends with `fetched N chats and M sessions into /input/claude-api (R requests)`.
 Read the `note:` lines above it: they say what could not be read.
 
-- **Try first:** add `--max-chats 50`.
+- **Try first:** add `--max-chats 50`. A fetch cannot resume.
 - **Rate limit:** 600 requests a minute for the whole parent organization,
   shared with your other compliance tools. The fetch makes about one request
   for each conversation, so 30,000 conversations take 50 minutes or more.
-- `--since-days N` takes items created in the last N days. Without it: the
-  full history.
+- `--since-days N` filters on creation time: it takes items created in the
+  last N days. A conversation created before that is skipped, even with new
+  prompts. Without it: the full history.
 - The output folder must be new or empty. It holds prompt text in plain text.
 - A fetch error exits 3, for example `error: HTTP 401: … (request-id …)`.
 
@@ -221,10 +226,9 @@ Read the `note:` lines above it: they say what could not be read.
 agen_scan_docker scan --claude-api-dump /input/claude-api --out /report
 ```
 
-Every fetch flag and retry rule:
-[fetch-claude](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#agen-scan-fetch-claude).
+Every fetch flag and retry rule: [fetch-claude](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#agen-scan-fetch-claude).
 
-### ChatGPT data export
+### ChatGPT export
 
 **Experimental:** tested on synthetic exports, not a real export.
 
@@ -242,7 +246,8 @@ only you can read, not in an email. Save one ZIP for each account as
 `./input/chatgpt/<name>.zip` (`mkdir -p input/chatgpt report`).
 
 **Step 3: scan.** Give `--chatgpt-export` once for each ZIP. A folder of ZIPs
-does not work.
+does not work. Put at least one ZIP in `input/chatgpt` first (zsh stops with
+`no matches found`).
 
 ```sh
 # bash or zsh
@@ -260,14 +265,17 @@ agen_scan_docker scan @flags --out /report
 
 The collector copies Claude Code (`~/.claude/projects`) and Codex
 (`~/.codex/sessions`) transcripts from each device into one bundle for each
-user. On macOS and Linux it also writes an MCP server inventory with names and
-hosts, never env or header values. It copies no credential file. A transcript
-can still hold a secret that a user pasted or a tool printed: the scan finds
-those. The Windows script is **Experimental** (not tested on a Windows device).
+user. As root it reads every user under `/Users` and `/home`. It does not collect
+Cursor, Copilot or Gemini CLI transcripts, or `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+paths. On macOS and Linux, when it finds `python3`, it also writes an MCP server
+inventory (names and hosts, never env or header values); else it prints
+`mcp inventory: skipped: no python3`. It copies only from a fixed allowlist of
+paths, never a credential file. As root it follows symlinks in a user's home;
+see the [limits](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector). A transcript can still hold a secret that a user pasted or a tool printed: the scan finds those.
+The Windows script is **Experimental** (not tested on a Windows device).
 
 **Step 1: run it on each device** (as root, for every user). Get the scripts
-pinned to this release and check them against the SHA-256 values in
-[Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector):
+pinned to this release and check them against the SHA-256 values in [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector):
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/collect.sh
@@ -286,7 +294,7 @@ Windows (PowerShell as administrator; the script sets no permissions, so make
 the folder first for SYSTEM and Administrators only):
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/collect.ps1 -OutFile collect.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/collect.ps1 -OutFile collect.ps1 -UseBasicParsing
 Get-FileHash -Algorithm SHA256 collect.ps1         # compare with reference.md
 $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 New-Item -ItemType Directory -Force $BUNDLES | Out-Null
@@ -294,20 +302,22 @@ icacls $BUNDLES /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI
 powershell -ExecutionPolicy Bypass -File .\collect.ps1 -Out $BUNDLES -Days 30 -AllUsers
 ```
 
-For a fleet (Jamf, Intune), uploads and every option:
-[Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector).
-
 **Step 2: put the bundles in ./input.** Bundles are mode 0600 and owned by
-root, so copy as root and take ownership. On the scan computer, set `BUNDLES`
-to the folder that holds the bundles:
+root, so copy as root and take ownership. From many devices, move them by hand
+(`sudo scp` or a USB drive, keep mode 0600) or with the MDM, uploads and every
+option: [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector).
+On the scan computer (own-user run: `BUNDLES=$HOME/agen-scan-bundles`, no `sudo`):
 
 ```sh
+BUNDLES=/var/db/agen-scan-bundles   # Linux: /var/lib/agen-scan-bundles
 mkdir -p input/bundles report
-sudo sh -c "cp '$BUNDLES'/*.tar.gz input/bundles/"
+sudo find "$BUNDLES" -name '*.tar.gz' -exec cp {} input/bundles/ \;
 sudo chown "$(id -u):$(id -g)" input/bundles/*.tar.gz
 ```
 
 ```powershell
+# PowerShell as administrator
+$BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 mkdir -Force input/bundles, report
 Copy-Item "$BUNDLES\*.tar.gz" input/bundles/
 ```
@@ -322,12 +332,11 @@ agen_scan_docker scan --device-bundles /input/bundles --out /report
 
 ## Combine sources
 
-One scan can read more than one source:
+One scan can read more than one source. `"${args[@]}"` comes from the [ChatGPT loop](#chatgpt-export):
 
 ```sh
-agen_scan_docker scan --claude-export /input/export \
-  --chatgpt-export /input/chatgpt/alice.zip --device-bundles /input/bundles \
-  --pseudonymize-users --out /report
+agen_scan_docker scan --claude-export /input/export "${args[@]}" \
+  --device-bundles /input/bundles --pseudonymize-users --out /report
 ```
 
 The scan does not remove duplicates. These rules keep the counts true:
@@ -352,25 +361,33 @@ anonymous: see [what stays](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1
 | `forensic/` (only with `--forensic`) | **Yes**, and unmasked secrets | Yes | Check one finding. Never share it. |
 
 A matched value never goes into the report. It shows a mask, for example
-`ab******yz (len 40)`. Every count is a link to the findings behind it. The
+`ab******yz (len 40)`. A mask keeps the first 2 and last 2 characters, so a
+9-digit ID shows 4 digits. Every count is a link to the findings behind it. The
 report has no script and makes no external request.
 
-Each part of the report, the 10 categories and the risk score:
-[docs/output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md).
+Complete coverage = exit 0, `0 unrecognized items` on every `read` line, no
+`note:` lines, and no "The input has limits" block. How to check: [the result](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md#check-that-the-result-is-right), [the scan stays offline](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md#check-that-the-scan-stays-on-this-computer).
+
+Each part of the report, the 10 categories and the risk score: [docs/output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md).
 
 ## Clean up after the scan
 
 The input holds prompt text. Delete it when the report is done:
 
 ```sh
-rm -rf input/export input/claude-api input/chatgpt input/bundles report/forensic
-sudo rm -rf "${BUNDLES:?}"             # the collector output, on each device
+rm -rf input demo report/forensic
+sudo rm -rf "${BUNDLES:?}"    # the bundle folder, on each device and the scan computer
+```
+
+```powershell
+# PowerShell as administrator
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue input, demo, report\forensic, $BUNDLES
 ```
 
 Revoke the Compliance API key, delete the users' ChatGPT ZIPs from the share,
 and keep `report/` only as long as your policy allows.
 
-## Install on the host (no Docker)
+## Install without Docker
 
 Python 3.11 or later.
 
@@ -380,7 +397,7 @@ agen-scan --version       # agen-scan 1.0.0rc1, then agenscan-model 1.0.0rc1 (ma
 agen-scan scan --claude-export ./input/export --out ./report
 ```
 
-- Host commands use local paths (`./input/...`), not `/input/...`.
+- Local commands use local paths (`./input/...`), not `/input/...`.
 - Rules only, no numpy: `pipx install agenscan==1.0.0rc1` and `--model off` (6 categories not scanned).
 - macOS `/usr/bin/python3` is 3.9: install a newer Python. Windows: use Docker or WSL2.
 - In a terminal, the scan opens `report.html` at the end. `--no-open` stops that.
@@ -400,8 +417,9 @@ files: scan with `--model off`, or see [Local model from a clone](https://github
 | `Permission denied` on `report` or `input/bundles` (Linux) | `sudo chown -R "$(id -u):$(id -g)" report input` |
 | `error: HTTP 401` or `HTTP 403` (`fetch-claude` exit 3) | Use a Compliance Access Key from claude.ai with read access to chats. Give the `request-id` to Anthropic support. |
 | Exit 137, or `error: out of memory …` | Give Docker 6 GB or more, or scan fewer inputs at a time |
-| `… The export format is not known` (exit 2) | Run `agen_scan_docker inspect /input/export` and attach its output (no values) to an issue |
-| `error: <class> in <module>. This is a bug: …` (exit 1), or exit 4 | Report it with that line. `--model off` scans with the rules only. |
+| `… The export format is not known` (exit 2) | Run `agen_scan_docker inspect /input/export` and attach its output (no values) to an issue. `inspect` reads a Claude export only. For ChatGPT, attach the error line and the `unzip -l` file names. |
+| `error: <class> in <module>. This is a bug: …` (exit 1) | Report it with that line and `--version`. |
+| `error: <event> from <module> was blocked during the scan.` (exit 4) | Report it with that line. `--model off` scans with the rules only. |
 
 Every symptom: [docs/troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md).
 Every exit code: [Exit codes](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#exit-codes).
@@ -439,6 +457,8 @@ Then use `frontegg/agen-scan@sha256:<digest>` in place of the tag: [Check the im
 | [CHANGELOG.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md) | Versions and the stability promise |
 
 - **Bugs and questions:** [GitHub Issues](https://github.com/frontegg/agen-scan/issues).
+  The Bug report form needs `--version`, the command line, and the exit code
+  and error lines: [Report a bug](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md#report-a-bug).
   Never attach prompt text, an export or `forensic/`.
 - **Security issues:** no public issue. See
   [SECURITY.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/SECURITY.md).

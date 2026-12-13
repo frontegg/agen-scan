@@ -28,6 +28,9 @@ disclosure date.
 - A fetch that sends the Compliance Access Key to a host other than
   `api.anthropic.com`.
 - A collector that copies a credential file or a path outside its allowlist.
+  The collector copies only from a fixed allowlist of paths. As root it follows
+  symlinks in a user's home; see the limits in
+  [docs/reference.md](docs/reference.md#device-collector).
 - A local model or image that does not match its pin or attestation.
 
 ## Supported versions

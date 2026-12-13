@@ -133,6 +133,8 @@ digest and push it; you do not need to rebuild it.
 For maintainers. The image tag and the git tag are published once and never
 move, so the order matters.
 
+0. Before the first public release: make the repository public and change its
+   description.
 1. Merge every docs change for the release first. The release commit gets the
    image and the git tag `v<version>`, and the README links point at that tag.
 2. Set `__version__` and the model pin. A final version needs a final model
@@ -140,18 +142,22 @@ move, so the order matters.
 3. Update the collector SHA-256 table in
    [reference.md](reference.md#device-collector):
    `shasum -a 256 collector/collect.sh collector/mcp_inventory.py collector/collect.ps1`.
-4. Merge the version change. `image.yml` claims the git tag `v<version>`
+4. Re-pin the `v1.0.0rc1` links to the new tag (`vX` here):
+   `grep -rl v1.0.0rc1 README.md docs | xargs sed -i '' s/v1.0.0rc1/vX/g`.
+5. Merge the version change. `image.yml` claims the git tag `v<version>`
    and waits for approval in the ghcr environment.
-5. Approve it. The workflow then publishes `<tag>` (for example `1.0.0-rc1`)
+6. Approve it. The workflow then publishes `<tag>` (for example `1.0.0-rc1`)
    to Docker Hub and ghcr.io, with an attestation. Only a final version moves
    `latest`.
-6. Make a draft GitHub release `v<version>` that holds exactly one core wheel
+7. Make a draft GitHub release `v<version>` that holds exactly one core wheel
    and one model wheel of this version (`release.yml` checks this). Then run
    `release.yml` from main for each wheel, first `stage=model`, then
    `stage=core`: `gh workflow run release.yml --ref main -f sha=<release commit>
    -f draft=v<version> -f index=pypi -f stage=model`. Use `index=testpypi` for
    a trial run.
-7. Check the result: `docker pull`, `gh attestation verify`, `--version`,
+8. Check the result: `docker pull`, `gh attestation verify`, `--version`,
    `pipx install 'agenscan[model]==<version>'`, and the demo scan in the
    README.
-8. Move main to the next development version.
+9. Run a link check on `README.md` and `docs/` against the live tag before you
+   announce the release.
+10. Move main to the next development version.

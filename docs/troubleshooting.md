@@ -24,10 +24,10 @@ Every exit code is in [reference.md](reference.md#exit-codes).
 | `interrupted: <DIR> holds a partial fetch. Fetch again into a new folder.` (130) | Ctrl-C during `fetch-claude`, for example in a long full-history fetch | Fetch again into a new folder. Do not scan the partial folder. |
 | `interrupted: no report was written. <DIR> holds a partial fetch. …` (130) | Ctrl-C during the fetch step of `scan --fetch-claude` | Fetch again into a new folder. Do not scan the partial folder. |
 | `note: …` lines after a fetch | A part could not be read, or `--max-chats` stopped it | The report lists the gap under "The input has limits" |
-| `--chatgpt-export /input/chatgpt` stops with `conversations.json not found` | A folder of ZIPs is not one export | Give `--chatgpt-export` once for each ZIP: see the loop in the [README](../README.md#chatgpt-data-export) |
+| `--chatgpt-export /input/chatgpt` stops with `conversations.json not found` | A folder of ZIPs is not one export | Give `--chatgpt-export` once for each ZIP: see the loop in the [README](../README.md#chatgpt-export) |
 | The collector prints nothing and writes no bundle (exit 0) | The user has no `~/.claude/projects` and no `~/.codex/sessions` | Nothing to collect for that user. Check the path list in [reference.md](reference.md#device-collector). |
 | `wrote <bundle> (0 files, …)` | The folders exist, but no file changed in the last N days | Use a larger `--days`, or skip that user |
-| A `curl:` error after `wrote <bundle>`, no `uploaded` line, and a non-zero exit (for example 7) | The `--upload-url` upload failed. The bundle stays in `--out`. Users after it in the same run get no bundle. | Make a new pre-signed URL and run again, or copy the bundle from `--out` |
+| A `curl:` error after `wrote <bundle>`, no `uploaded` line, and a non-zero exit (for example 7) | The `--upload-url` upload failed. The bundle stays in `--out`. Users after it in the same run get no bundle. | In a root run, every user after the failed upload is skipped: run again without `--upload-url` and copy the bundles from `--out`. Or make a new pre-signed URL and run again as each user. |
 | `mcp inventory: skipped: …` | No safe `python3`, or `mcp_inventory.py` is not next to `collect.sh` | Deploy both files in one folder. On macOS, install the developer tools. |
 | `mcp inventory: failed` | `mcp_inventory.py` stopped with an error for that user. The bundle has the transcripts, with no MCP part. | Run `python3 mcp_inventory.py <home> <folder>` as that user to see the error, and report it |
 | The ChatGPT link does not work | It expires 24 hours after it arrives | Export again from ChatGPT settings |
@@ -87,7 +87,7 @@ Each row names the field to check in the `model` block of `findings.json`.
 Open an issue at https://github.com/frontegg/agen-scan/issues with the bug report form. It asks for:
 
 1. `agen-scan --version` (or `docker run --rm <image> --version`).
-2. How you ran it: Docker (with the image tag or digest) or a host install.
+2. How you ran it: Docker (with the image tag or digest) or an install without Docker.
    Your OS and CPU (`uname -sm`, or Windows and its version).
 3. The command line, with your folder names replaced.
 4. The exit code and the error lines.
