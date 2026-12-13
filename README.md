@@ -562,14 +562,16 @@ Each category in the report has a state (`summary.by_category` in `findings.json
 
 ### Check that the scan stays on this computer
 
-1. Install agen-scan and the local model (see [Local model](#local-model)), or
-   use the image. Get the export. Without the model the default scan stops with
-   exit 2: install it before you disconnect, or add `--model off` in step 3 for
-   the rules only.
+1. Get the export, and before you disconnect, either pull the image (see
+   [Quick start](#quick-start)) or install agen-scan and the local model (see
+   [Local model](#local-model)). Without the model the default host scan stops
+   with exit 2; `--model off` in step 3 runs the rules only.
 2. Disconnect this computer from all networks (airplane mode, or remove the
    cable). Or add `--isolate` in step 3: the scan then runs with no network from
    the operating system (Linux and macOS).
 3. Run the scan: `agen-scan scan --claude-export /path/to/export --out report`.
+   With the image, run the `docker run` command of [Quick start](#quick-start)
+   (it has `--network none` already).
 4. Make sure that the scan ends with exit 0 and that `report/report.html`
    opens. The local model line in the output shows that the model ran.
 5. Connect the computer again.
