@@ -8,7 +8,6 @@ import json
 import math
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -279,10 +278,8 @@ def _report_folder_error(out: str) -> str | None:
     return None
 
 
-def _clone_model_package() -> str:
-    """The absolute path of the clone's packaging/agenscan-model, next to the code. Reads no file."""
-    root = os.path.dirname(os.path.dirname(os.path.abspath(agenscan.__file__)))
-    return os.path.join(root, "packaging", "agenscan-model")
+# The clone install: copy the model files into packaging/agenscan-model, then a venv with numpy and that package.
+CLONE_MODEL_DOC = 'see "Local model from a clone" in docs/development.md'
 
 
 def _install_hint() -> str | None:
@@ -290,15 +287,10 @@ def _install_hint() -> str | None:
     if classifier.PINNED_MANIFEST is None:
         return None
     version = agenscan.__version__
-    if os.environ.get("AGEN_SCAN_WRAPPER") == "1":
-        # The wrapper runs only from a clone: always the clone's own model package, by its absolute path (the
-        # wrapper keeps the caller's folder). It never points to a PyPI model that is not published yet.
-        package = f"-e {shlex.quote(_clone_model_package())}"
-        return ("a venv outside the clone: python3 -m venv ~/.venvs/agenscan && "
-                f"~/.venvs/agenscan/bin/pip install numpy {package}, then run "
-                'AGEN_SCAN_PYTHON=~/.venvs/agenscan/bin/python ./agen-scan (see "Local model" in README.md)')
-    if ".dev" in version:
-        return 'see "Local model" in README.md'
+    # The wrapper runs only from a clone, and a clone has no model files: point to the steps that copy them in.
+    # A dev version is a clone too. No file is read and no published model is named.
+    if os.environ.get("AGEN_SCAN_WRAPPER") == "1" or ".dev" in version:
+        return CLONE_MODEL_DOC
     spec = f"'agenscan[model]=={version}'"
     # pip takes exact pre-release pins, also a transitive one (a release candidate pins an rc model). uv takes a
     # transitive pre-release only with --prerelease allow, which opens every dependency to pre-releases: with an
