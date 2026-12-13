@@ -106,6 +106,12 @@ details:last-of-type{border-bottom:1px dashed var(--rule)}
 details>summary{cursor:pointer;padding:6px 0;font-size:14px}
 details[open]>summary{font-weight:700}
 ul.limits{margin:6px 0;padding-left:3ch}
+.tile{display:block;color:inherit;text-decoration:none}
+.tile:hover .v{text-decoration:underline}
+details.dd{border-top:1px dashed var(--rule);padding:4px 0 8px}
+details.dd>summary{font-weight:700}
+h4{font-size:14px;margin:16px 0 6px}
+.up{margin:4px 0 0;font-size:13px}
 footer{border-top:1px solid var(--rule);padding-top:14px;padding-bottom:22px;font-size:13px;color:var(--ink2)}
 footer p{margin:3px 0}
 @media (max-width:640px){
@@ -248,7 +254,7 @@ def model_text(score, threshold) -> str:
 
 
 
-def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int = 3000, max_hosts: int = 200,
+def build(result: Result, read_stats: dict, inputs: list[str], max_findings: int = 10000, max_hosts: int = 200,
           forensic: bool = False, options: dict | None = None) -> dict:
     summary = summarize(result)
     plan = build_plan(summary, bool(result.mcp_servers))
@@ -368,6 +374,7 @@ PREVENT = {
     "connectors": "One gateway for connectors, with a user identity, a policy and a record for each call.",
     "hosts": "A policy on the internet hosts and models that assistants call.",
 }
+ROWS = 1000  # rows of one drill-down table; findings.json holds all
 VIEW_TITLES = {"findings": "Findings", "users": "Users", "connectors": "Connectors and internet hosts"}
 
 
@@ -421,6 +428,11 @@ def to_html(doc: dict) -> str:
     lab = bool(doc.get("forensic"))
     sev = s["by_severity"]
     ids = itertools.count(1)
+    nav = [("score", "Risk score"), ("actions", "Do this first"), ("categories", "Risk by category"),
+           ("months", "Findings by month"), ("key-findings", "Key findings"), ("top-users", "Users with most risk"),
+           ("top-connectors", "Most used connectors"), ("findings", "Findings"), ("users", "Users"),
+           ("conversations", "Conversations"), ("connectors", "Connectors and internet hosts"),
+           ("plan", "Remediation plan"), ("coverage", "Coverage and method")]
 
     def table(caption: str, headers: list[str], rows: list[list[str]], num=(), head_col: bool = True) -> str:
         """One table construction: a scrollable region with a caption. `rows` hold HTML that is already
@@ -442,6 +454,30 @@ def to_html(doc: dict) -> str:
 
     def log(kind: str, text: str) -> str:
         return f'<li><span class="k-{kind}">[{kind}]</span> {text}</li>'
+
+    # Drill-down anchors. Ids are numbers or fixed keys, never user text, so every link is a safe fragment.
+    shown = len(doc["findings"]) - doc["html_findings_omitted"]  # the HTML shows the first ones; the JSON holds all
+    shown_findings = doc["findings"][:shown]
+    user_ids = {k: f"u-{i}" for i, k in enumerate(s["by_user"], 1)}
+    conv_ids: dict = {}
+    for f in shown_findings:
+        conv_ids.setdefault((f["source"], f["conversation_id"]), f"cv-{len(conv_ids) + 1}")
+    conn_ids = {k: f"conn-{i}" for i, k in enumerate(doc.get("connectors", {}), 1)}
+
+    def a(anchor: str, html: str) -> str:
+        return f'<a href="#{anchor}">{html}</a>' if anchor else html
+
+    def user_link(name: str) -> str:
+        return a(user_ids.get(name, ""), f'<span class="nw">{_e(name)}</span>')
+
+    def rule_link(rule_id: str) -> str:
+        return a(f"rule-{_e(rule_id)}", _e(rule_title(rule_id)))
+
+    def conv_link(f: dict) -> str:
+        return a(conv_ids.get((f["source"], f["conversation_id"]), ""), f'<code>{_e(f["conversation_id"][:13])}</code>')
+
+    def back(anchor: str) -> str:
+        return f'<p class="up"><a href="#{anchor}">&uarr; {_e(dict(nav)[anchor])}</a></p>'
 
     # Run log
     cmd_html, cmd_text = _command(doc)
@@ -468,20 +504,28 @@ def to_html(doc: dict) -> str:
                 "and secrets. Keep them on this machine.</p>") if lab else ""
 
     # Summary
-    counts = "".join(f'<div>{_tag(name)}<span class="v">{_num(sev[name])}</span></div>'
+    shown_sev = {f["severity"] for f in shown_findings}
+    counts = "".join(f'<div><a class="tile" href="#sev-{name}">{_tag(name)}<span class="v">{_num(sev[name])}</span></a></div>'
+                     if name in shown_sev else f'<div>{_tag(name)}<span class="v">{_num(sev[name])}</span></div>'
                      for name in ("critical", "high", "medium", "low"))
     critical_secrets = sum(v["distinct_values"] for v in s["by_rule"].values()
                            if v["category"] == "credentials" and v["severity"] == "critical")
     totals = table("Totals", ["Item", "Count"], [
-        ["Findings, all severities", _num(t["findings"])], ["Secrets to rotate", _num(critical_secrets)],
-        ["Users at risk", f'{_num(s["users_at_risk"])} of {_num(t["users"])}'],
-        ["Connectors", _num(len(third))], ["Internet hosts called", _num(hosts_total)]], num={1})
+        [a("findings", "Findings, all severities"), _num(t["findings"])],
+        [a("secrets-critical", "Critical secrets to rotate") if critical_secrets else "Critical secrets to rotate",
+         _num(critical_secrets)],
+        [a("users", "Users at risk"), f'{_num(s["users_at_risk"])} of {_num(t["users"])}'],
+        [a("connectors", "Connectors"), _num(len(third))],
+        [a("hosts", "Internet hosts called"), _num(hosts_total)]], num={1})
 
     # Risk score: the only place that shows the score.
     level = risk["level"]
     filled = round(40 * risk["score"] / 100)
     meter = f'[<b>{"#" * filled}</b>{"." * (40 - filled)}]'
-    score_rows = [[_e(d["name"]), f'{_e(d["points"])}/{_e(d["max"])}', _e(d["detail"])] for d in risk["drivers"]]
+    driver_view = {"Exposed secrets": "secrets", "Sensitive data": "findings", "Spread across users": "users",
+                   "Connector surface": "connectors"}
+    score_rows = [[a(driver_view.get(d["name"], ""), _e(d["name"])), f'{_e(d["points"])}/{_e(d["max"])}',
+                   _e(d["detail"])] for d in risk["drivers"]]
 
     # Do this first
     actions = "".join(
@@ -495,40 +539,42 @@ def to_html(doc: dict) -> str:
 
     # Risk by category: the state sentence of each row shows once.
     cat_rows = []
+    shown_cats = {f["category"] for f in shown_findings}
+    shown_months = {f["timestamp"][:7] for f in shown_findings if f["timestamp"]}
     for k, v in s["by_category"].items():
         found = v["state"] == "found"
-        cat_rows.append([_e(CATEGORY_TITLES.get(k, k)), _tag(v["worst"]) if found else "—",
+        title = _e(CATEGORY_TITLES.get(k, k))
+        cat_rows.append([a(f"cat-{_e(k)}", title) if k in shown_cats else title, _tag(v["worst"]) if found else "—",
                          _num(v["findings"]), _num(v["users"]), _e(_state_copy(v, doc["model"], k))])
     months = list(s["by_month"].items())[-18:]
-    month_rows = [[_e(m)] + [_num(c.get(name, 0)) for name in ("critical", "high", "medium", "low")]
+    month_rows = [[a(f"mo-{_e(m)}", _e(m)) if m in shown_months else _e(m)] + [_num(c.get(name, 0)) for name in ("critical", "high", "medium", "low")]
                   + [_num(sum(c.values()))] for m, c in months]
     month_html = (table(f"Last {len(months)} months with a dated finding", ["Month", "Critical", "High", "Medium",
                                                                              "Low", "All"], month_rows,
                         num={1, 2, 3, 4, 5})
                   if months else "<p>No dated findings.</p>")
-    key_rows = [[_tag(v["severity"]), _e(rule_title(k)), _num(v["findings"]), _num(v["distinct_values"]),
+    key_rows = [[_tag(v["severity"]), rule_link(k), _num(v["findings"]), _num(v["distinct_values"]),
                  _num(v["users"]), f'<a href="#rule-{_e(k)}">Open</a>'] for k, v in list(s["by_rule"].items())[:8]]
-    top_users = [[f'<span class="nw">{_e(k)}</span>', _num(v["critical"]), _num(v["high"]), _num(v["findings"])]
+    top_users = [[user_link(k), _num(v["critical"]), _num(v["high"]), _num(v["findings"])]
                  for k, v in list(s["by_user"].items())[:6]]
-    top_conn = [[_e(k), f'<code>{_e(v["server"])}</code>', _num(v["calls"]), _num(len(v["users"]))]
+    top_conn = [[a(conn_ids[k], _e(k)), f'<code>{_e(v["server"])}</code>', _num(v["calls"]), _num(len(v["users"]))]
                 for k, v in doc.get("connectors", {}).items() if v.get("external")][:6]
 
     # Findings, one block per detector
     by_rule_rows: dict = {}
-    shown = len(doc["findings"]) - doc["html_findings_omitted"]  # the HTML shows the first ones; the JSON holds all
-    for f in doc["findings"][:shown]:
+    for f in shown_findings:
         by_rule_rows.setdefault(f["rule_id"], []).append(f)
     rules_html = ""
     for k, v in s["by_rule"].items():
         rows = []
-        for f in by_rule_rows.get(k, [])[:200]:
-            conv = f'<code>{_e(f["conversation_id"][:13])}</code>'
+        for f in by_rule_rows.get(k, [])[:ROWS]:
+            conv = conv_link(f)
             if lab:
                 conv = f'<a href="forensic/c/{_e(file_id(f["source"], f["conversation_id"]))}.html">Open conversation</a>'
             mask = f'<code>{_e(f["mask"])}</code>'
             if f["detector"] == "model":
                 mask = _e(model_finding_text(f, doc["model"]))
-            rows.append([_e(f["user"]), f'<span class="nw">{_e(f["timestamp"][:10])}</span>',
+            rows.append([user_link(f["user"]), f'<span class="nw">{_e(f["timestamp"][:10])}</span>',
                          _e(f["role"].replace("_", " ")), f'<code>{_e(f["tool_name"])}</code>', _num(f["count"]),
                          mask, conv])
         more = v["findings"] - len(rows)
@@ -541,13 +587,129 @@ def to_html(doc: dict) -> str:
                        + "</details>")
     omitted = (f'<p>{_num(doc["html_findings_omitted"])} more findings are in findings.json.</p>'
                if doc["html_findings_omitted"] else "")
-    secrets = [[_e(rule_title(k)), _num(v["distinct_values"]), _num(v["occurrences"]), _who(v["users"])]
+    critical_rows = [[rule_link(k), _num(v["distinct_values"]), _num(v["findings"]), _num(v["users"])]
+                     for k, v in s["by_rule"].items() if v["category"] == "credentials" and v["severity"] == "critical"]
+    secrets = [[rule_link(k), _num(v["distinct_values"]), _num(v["occurrences"]), _who(v["users"])]
                for k, v in s["secrets"].items()]
-    users = [[f'<span class="nw">{_e(k)}</span>', _num(v["critical"]), _num(v["high"]), _num(v["findings"]),
+    users = [[user_link(k), _num(v["critical"]), _num(v["high"]), _num(v["findings"]),
               _e(", ".join(CATEGORY_TITLES.get(c, c) for c in v["categories"]))] for k, v in s["by_user"].items()]
 
+    # Drill-down detail: each count above opens a block with the detectors, users and conversations behind it.
+    # The blocks read the findings that this file shows; findings.json holds all of them.
+    sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    part_note = (f'<p class="note">The detail blocks use the first {_num(shown)} findings. '
+                 f'{_num(doc["html_findings_omitted"])} more are in findings.json.</p>'
+                 if doc["html_findings_omitted"] else "")
+
+    def cut(total: int, what: str) -> str:
+        return f"<p>{_num(total - ROWS)} more {what} are in findings.json.</p>" if total > ROWS else ""
+
+    def only_json(n: int, whose: str) -> str:
+        return f"<p>{_num(n)} findings {whose} are only in findings.json.</p>" if n > 0 else ""
+
+    def worst(fs: list) -> str:
+        return min((f["severity"] for f in fs), key=lambda x: sev_rank.get(x, 9), default="")
+
+    def group(fs: list, key) -> dict:
+        out: dict = {}
+        for f in fs:
+            out.setdefault(key(f), []).append(f)
+        return out
+
+    def by_detector(fs: list) -> str:
+        rows = [[_tag(worst(g)), rule_link(k), _num(len(g)), _num(len({f["user"] for f in g})),
+                 _num(len({(f["source"], f["conversation_id"]) for f in g}))]
+                for k, g in sorted(group(fs, lambda f: f["rule_id"]).items(),
+                                   key=lambda kv: (sev_rank.get(kv[1][0]["severity"], 9), -len(kv[1])))]
+        return table("By detector (a detector link opens all of its findings; the conversations below are this "
+                     "block's own)", ["Severity", "Detector", "Findings", "Users", "Conversations"], rows,
+                     num={2, 3, 4}, head_col=False)
+
+    def by_user(fs: list) -> str:
+        groups = sorted(group(fs, lambda f: f["user"]).items(), key=lambda kv: -len(kv[1]))
+        rows = [[user_link(k), _num(sum(f["severity"] == "critical" for f in g)),
+                 _num(sum(f["severity"] == "high" for f in g)), _num(len(g))] for k, g in groups[:ROWS]]
+        return table("By user", ["User", "Critical", "High", "All"], rows, num={1, 2, 3}) + cut(len(groups), "users")
+
+    def by_conversation(fs: list) -> str:
+        groups = sorted(group(fs, lambda f: (f["source"], f["conversation_id"])).items(),
+                        key=lambda kv: (sev_rank.get(worst(kv[1]), 9), -len(kv[1])))
+        rows = [[conv_link(g[0]), user_link(g[0]["user"]),
+                 f'<span class="nw">{_e(min((f["timestamp"] for f in g if f["timestamp"]), default="")[:10])}</span>',
+                 _tag(worst(g)), _num(len(g))] for _, g in groups[:ROWS]]
+        return table("By conversation", ["Conversation", "User", "First date", "Worst", "Findings"], rows,
+                     num={4}) + cut(len(groups), "conversations")
+
+    def detail(anchor: str, title: str, body: str, up: str) -> str:
+        return (f'<details open class="dd" id="{anchor}"><summary>{title}</summary>{body}{back(up)}</details>')
+
+    sev_detail = "".join(
+        detail(f"sev-{name}", f"{_tag(name)} {_num(sev[name])} findings",
+               by_detector(g) + by_user(g) + by_conversation(g), "findings")
+        for name in ("critical", "high", "medium", "low")
+        if (g := [f for f in shown_findings if f["severity"] == name]))
+    cat_groups = group(shown_findings, lambda f: f["category"])
+    cat_detail = "".join(
+        detail(f"cat-{_e(k)}", f'{_tag(worst(cat_groups[k]))} {_e(CATEGORY_TITLES.get(k, k))} · '
+                               f'{_num(len(cat_groups[k]))} findings',
+               by_detector(cat_groups[k]) + by_user(cat_groups[k]) + by_conversation(cat_groups[k]), "categories")
+        for k in s["by_category"] if k in cat_groups)
+    month_groups = group([f for f in shown_findings if f["timestamp"]], lambda f: f["timestamp"][:7])
+    month_detail = "".join(
+        detail(f"mo-{_e(m)}", f"{_e(m)} · {_num(len(month_groups[m]))} findings",
+               by_detector(month_groups[m]) + by_user(month_groups[m]) + by_conversation(month_groups[m]), "months")
+        for m, _ in months if m in month_groups)
+    user_groups = group(shown_findings, lambda f: f["user"])
+    user_detail = "".join(
+        detail(user_ids[k], f'{_e(k)} · {_num(v["findings"])} findings · {_num(v["critical"])} critical · '
+                            f'{_num(v["high"])} high',
+               (by_detector(user_groups[k]) + by_conversation(user_groups[k]) if k in user_groups else "")
+               + only_json(v["findings"] - len(user_groups.get(k, [])), "of this user"), "users")
+        for k, v in s["by_user"].items())
+    conv_groups = group(shown_findings, lambda f: (f["source"], f["conversation_id"]))
+    conv_totals: dict = {}
+    if doc["html_findings_omitted"]:
+        for f in doc["findings"]:
+            key = (f["source"], f["conversation_id"])
+            if key in conv_ids:
+                conv_totals[key] = conv_totals.get(key, 0) + 1
+    conv_rows_html = []
+    for key, anchor in conv_ids.items():
+        g = conv_groups[key]
+        rows = []
+        for f in g[:ROWS]:
+            mask = _e(model_finding_text(f, doc["model"])) if f["detector"] == "model" else f'<code>{_e(f["mask"])}</code>'
+            rows.append([_tag(f["severity"]), rule_link(f["rule_id"]), f'<span class="nw">{_e(f["timestamp"][:10])}</span>',
+                         _e(f["role"].replace("_", " ")), f'<code>{_e(f["tool_name"])}</code>', _num(f["count"]), mask])
+        forensic_link = (f' · <a href="forensic/c/{_e(file_id(key[0], key[1]))}.html">Open conversation</a>'
+                         if lab else "")
+        body = (f'<p>User {user_link(g[0]["user"])} · source {_e(key[0])} · ID <code>{_e(key[1])}</code>'
+                f'{forensic_link}</p>'
+                + table("Each finding. Values are masked.",
+                        ["Severity", "Detector", "Date", "Where", "Tool", "Count", "Mask"], rows, num={5},
+                        head_col=False) + cut(len(g), "findings")
+                + only_json(conv_totals.get(key, len(g)) - len(g), "of this conversation"))
+        conv_rows_html.append(detail(anchor, f'{_tag(worst(g))} <code>{_e(key[1][:13])}</code> · {_e(g[0]["user"])} · '
+                                             + (f'{_num(min(len(g), ROWS))} of {_num(conv_totals.get(key, len(g)))} '
+                                                'findings shown' if conv_totals.get(key, len(g)) > min(len(g), ROWS)
+                                                else f'{_num(len(g))} findings'),
+                                             body, "conversations"))
+    conv_detail = "".join(conv_rows_html)
+    conn_detail_parts = []
+    for k, v in doc.get("connectors", {}).items():
+        tools_rows = [[f"<code>{_e(tn)}</code>", _num(n)] for tn, n in v["tools"].items()]
+        other = v["calls"] - sum(v["tools"].values())  # the connector table keeps its 8 most used tools
+        other_note = f"<p>{_num(other)} calls are to other tools.</p>" if other > 0 else ""
+        users_html = ", ".join(user_link(u) for u in v["users"]) or "none"
+        body = (f'<p>Server <code>{_e(v["server"])}</code> · {_num(v["calls"])} calls · '
+                f'<span class="nw">{_e(v["first"][:10])}</span> to <span class="nw">{_e(v["last"][:10])}</span></p>'
+                f"<p>Users: {users_html}</p>"
+                + table(f"Top {len(tools_rows)} tools", ["Tool", "Calls"], tools_rows, num={1}) + other_note)
+        conn_detail_parts.append(detail(conn_ids[k], f'{_e(k)} · {_num(v["calls"])} calls', body, "connectors"))
+    conn_detail = "".join(conn_detail_parts)
+
     # Connectors and internet hosts
-    connectors = [[_e(k) + ("" if v.get("external") else " (product tool)"), f'<code>{_e(v["server"])}</code>',
+    connectors = [[a(conn_ids[k], _e(k)) + ("" if v.get("external") else " (product tool)"), f'<code>{_e(v["server"])}</code>',
                    _num(v["calls"]), _who(v["users"]),
                    "<br>".join(f"<code>{_e(tn)}</code>: {_e(n)}" for tn, n in list(v["tools"].items())[:5]),
                    f'<span class="nw">{_e(v["first"][:10])}</span>', f'<span class="nw">{_e(v["last"][:10])}</span>']
@@ -606,11 +768,6 @@ def to_html(doc: dict) -> str:
                              ["Category", "Precision", "Recall", "Positives (n_pos)", "Flagged (n_flagged)", "Gate"],
                              gate_rows, num={1, 2, 3, 4}))
 
-    nav = [("score", "Risk score"), ("actions", "Do this first"), ("categories", "Risk by category"),
-           ("months", "Findings by month"), ("key-findings", "Key findings"), ("top-users", "Users with most risk"),
-           ("top-connectors", "Most used connectors"), ("findings", "Findings"), ("users", "Users"),
-           ("connectors", "Connectors and internet hosts"), ("plan", "Remediation plan"),
-           ("coverage", "Coverage and method")]
     nav_html = "".join(f'<li><a href="#{i}">{_e(label)}</a></li>' for i, label in nav)
 
     def h2(anchor: str) -> str:
@@ -650,9 +807,12 @@ def to_html(doc: dict) -> str:
 
 <section aria-labelledby="categories">{h2("categories")}
 {table(f"{len(cat_rows)} categories", ["Category", "Level", "Findings", "Users", "State"], cat_rows, num={2, 3})}
+{f'<h3>Each category</h3>{part_note}{cat_detail}' if cat_detail else ""}
 </section>
 
-<section aria-labelledby="months">{h2("months")}{month_html}</section>
+<section aria-labelledby="months">{h2("months")}{month_html}
+{f'<h3>Each month</h3>{part_note}{month_detail}' if month_detail else ""}
+</section>
 
 <section aria-labelledby="key-findings">{h2("key-findings")}
 {table(f"Top {len(key_rows)} detectors. Values are masked in this file.",
@@ -676,19 +836,28 @@ def to_html(doc: dict) -> str:
 <section aria-labelledby="findings">{h2("findings")}
 <p>Open a detector to see each finding: the user, the date, the place and a mask of the value.</p>
 {rules_html or "<p>None found.</p>"}{omitted}
-<h3>Exposed secrets to rotate</h3>
+{f'<h3>Each severity</h3>{part_note}{sev_detail}' if sev_detail else ""}
+<h3 id="secrets">Exposed secrets to rotate</h3>
 {table("Exposed secrets to rotate", ["Secret type", "Distinct values", "Occurrences", "Users"], secrets, num={1, 2})}
+{f'<h3 id="secrets-critical">Critical secrets to rotate</h3>' + table("Critical secrets to rotate: the total at the top", ["Secret type", "Distinct values", "Findings", "Users"], critical_rows, num={1, 2, 3}) if critical_rows else ""}
 </section>
 
 <section aria-labelledby="users">{h2("users")}
 <p>{_num(s["users_at_risk"])} of {_num(t["users"])} users have a critical or high finding.</p>
 {table("Every user", ["User", "Critical", "High", "All", "Categories"], users, num={1, 2, 3})}
+{f'<h3>Each user</h3>{part_note}{user_detail}' if user_detail else ""}
+</section>
+
+<section aria-labelledby="conversations">{h2("conversations")}
+<p>Each conversation with a finding: its user, its source and every finding in it.</p>
+{part_note}{conv_detail or "<p>None found.</p>"}
 </section>
 
 <section aria-labelledby="connectors">{h2("connectors")}
 <p>Each row is one connector: its server, who used it, and when.</p>
 {table("Connectors", ["Connector", "Server", "Calls", "Users", "Top tools", "First", "Last"], connectors, num={2})}
-<h3>Internet hosts in the tool calls</h3>
+{f'<h3>Each connector</h3>{conn_detail}' if conn_detail else ""}
+<h3 id="hosts">Internet hosts in the tool calls</h3>
 <p>Hosts from the URLs that the assistant put in a tool call, for example a web fetch or a
 browser step. Only the host is shown here.</p>
 {table("Internet hosts", ["Host", "Calls", "Users", "Tools", "First", "Last"], hosts, num={1})}{hosts_more}
