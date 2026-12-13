@@ -203,8 +203,8 @@ def _codex(rel: str, data: bytes, owner: str, stats: ReadStats) -> Iterator[Reco
             args = payload.get("arguments", payload.get("input", payload.get("action")))
             name = str(payload.get("name") or ptype)
             namespace = payload.get("namespace")  # an MCP tool can come as name "search", namespace "mcp__jira"
-            if isinstance(namespace, str) and namespace:
-                name = f"{namespace}__{name}" if namespace.startswith("mcp__") else f"{namespace}:{name}"
+            if isinstance(namespace, str) and namespace.startswith("mcp__"):  # other namespaces are built in
+                name = f"{namespace}__{name}"
             yield Record(role=TOOL_CALL, tool_name=name[:300], text=as_text(args), **tool_ids, **base)
         elif ptype in ("function_call_output", "custom_tool_call_output", "mcp_tool_call_output"):
             seen = True

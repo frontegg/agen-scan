@@ -86,9 +86,6 @@ URL_RE = re.compile(r"https?://[^\s\"'<>\\)\]}]{4,2000}")
 MAX_URLS_PER_CALL = 20
 
 
-BUILT_IN_BUCKETS = {BUILT_IN, *BUILT_IN_OF_SOURCE.values()}
-
-
 def connector_of(rec: Record) -> str:
     """The connector that owns a tool call: the export names it, or the tool name holds it."""
     if rec.connector:
@@ -280,8 +277,9 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
         own = (rec.tool_name, connector_of(rec)) if rec.tool_name else ("", "")
         call = call_of.get((rec.source, rec.conversation_id, rec.tool_use_id)) if rec.tool_use_id else None
         if call and rec.role != TOOL_CALL:
-            # A tool result: a real connector beats a built-in bucket, the call's first, then the result's own.
-            tool_name, connector = next((c for c in (call, own) if c[1] and c[1] not in BUILT_IN_BUCKETS), call)
+            # A tool result follows its call: the connector table is built from the calls, so each finding in
+            # tool data lands in exactly one connector block.
+            tool_name, connector = call
         else:
             tool_name, connector = own
         for m in scanner.scan(rec.text):

@@ -255,15 +255,25 @@ class ReportTest(Base):
                                                        "output": f"t {fx.GH_TOKEN}"}}]
         records = list(device_bundle.read(fx.device_bundle(self.tmp.name, extra_codex=extra))[0])
         self.assertEqual([r.tool_name for r in records if r.source == "codex" and r.role == TOOL_CALL],
-                         ["shell", "mcp__jira__search", "crm:lookup"])
+                         ["shell", "mcp__jira__search", "lookup"])
         found = [f for f in analyze(records).findings if f.source == "codex" and f.role == TOOL_RESULT]
         self.assertEqual([(f.tool_name, f.connector) for f in found], [("mcp__jira__search", "jira")])
 
-    def test_a_result_keeps_its_own_connector_when_the_call_has_none(self):
+    def test_a_result_lands_in_the_block_of_its_call(self):
         recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
                 Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search", connector="Jira",
                        tool_use_id="x")]
-        self.assertEqual(analyze(recs).findings[0].connector, "Jira")
+        doc = report.build(analyze(recs), {}, [])
+        self.assertEqual([f["connector"] for f in doc["findings"]], list(doc["connectors"]))
+        self.assertNotIn("No finding in its tool data.", report.to_html(doc))
+
+    def test_codex_default_namespace_stays_built_in(self):
+        extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "exec", "namespace": "functions",
+                                                       "call_id": "k9", "arguments": "{}"}}]
+        result = analyze(device_bundle.read(fx.device_bundle(self.tmp.name, extra_codex=extra))[0])
+        codex = {k: v for k, v in result.connectors.items() if k.startswith("Codex") or k == "functions"}
+        self.assertEqual(list(codex), ["Codex built-in tools"])
+        self.assertFalse(codex["Codex built-in tools"]["external"])
 
     def test_a_user_with_only_omitted_findings_says_so(self):
         page = report.to_html(report.build(analyze(self.records()), {}, [], max_findings=0))
