@@ -36,6 +36,7 @@ class Finding:
     value_hash: str = ""
     tool_name: str = ""
     timestamp: str = ""
+    connector: str = ""  # the connector of the tool call or tool result (connector_of), "" for other places
     score: Optional[float] = None  # model findings: the max score of the label in the conversation
     # Model findings, forensic page only (not in findings.json): (record index, chunk index) of the max score.
     # The record index counts the records of the conversation in reader order, without MCP_SERVER records,
@@ -277,7 +278,8 @@ def analyze(records: Iterable[Record], classifier=None, pseudonymize: bool = Fal
             else:
                 findings[fkey] = Finding("rule", m.rule_id, m.category, m.severity, rec.source, user,
                                          rec.conversation_id, rec.role, 1, m.mask, m.value_hash,
-                                         rec.tool_name, rec.timestamp)
+                                         rec.tool_name, rec.timestamp,
+                                         connector_of(rec) if rec.tool_name else "")
         if rec.role == USER and scanner.looks_like_code(rec.text):
             fkey = (rec.source, rec.conversation_id, rec.role, "source_code_block", "")
             f = findings.get(fkey)

@@ -151,9 +151,10 @@ class ReportTest(Base):
         self.assertIn(f'id="cat-{cat}"', page)
         month = next(f["timestamp"][:7] for f in findings if f["timestamp"])
         self.assertIn(f'href="#mo-{month}"', page)
-        self.assertEqual(sum(1 for f in findings if f["timestamp"][:7] == month),
-                         sum(int(n) for n in re.findall(r'<td class="n">(\d+)</td></tr>',
-                                                         block(f"mo-{month}").split("By user")[0])))
+        detectors = block(f"mo-{month}").split("By user")[0]
+        rows = re.findall(r'<tr><td>.*?</td><td>.*?</td><td class="n">(\d+)</td>', detectors)  # the Findings column
+        self.assertTrue(rows)
+        self.assertEqual(sum(1 for f in findings if f["timestamp"][:7] == month), sum(int(n) for n in rows))
         # user -> user block with each conversation of the user
         user = next(iter(doc["summary"]["by_user"]))
         self.assertIn('href="#u-1"', page)
@@ -168,11 +169,20 @@ class ReportTest(Base):
         in_conv = [f for f in findings if (f["source"], f["conversation_id"]) == (first["source"], first["conversation_id"])]
         self.assertEqual(cv1.count("<tr>") - 1, len(in_conv))
         self.assertIn(html.escape(first["conversation_id"]), cv1)
-        # connector -> connector block with its tools and users
+        # connector -> connector block with its tools, users and the findings of its own tool data
+        in_tools = [f for f in findings if f["connector"]]
+        self.assertTrue(in_tools)
+        self.assertLessEqual({f["connector"] for f in in_tools}, set(doc["connectors"]))
         for i, (name, v) in enumerate(doc["connectors"].items(), 1):
             c = block(f"conn-{i}")
             for tool in v["tools"]:
                 self.assertIn(html.escape(tool), c)
+            mine = [f for f in in_tools if f["connector"] == name]
+            if mine:
+                self.assertEqual(len(re.findall(r'href="#cv-', c)),
+                                 len({(f["source"], f["conversation_id"]) for f in mine}))
+            else:
+                self.assertIn("No finding in its tool data.", c)
         # every block leads back to its section
         self.assertIn('<p class="up"><a href="#conversations">', cv1)
 
@@ -491,7 +501,7 @@ class WriteTest(Base):
         findings = [_finding(conversation_id=f"c{i}", value_hash=f"h{i}") for i in range(3500)]
         result = analyze(self.records(), hash_key=KEY)
         result.findings = findings
-        doc = report.build(result, {}, [])
+        doc = report.build(result, {}, [], max_findings=3000)
         self.assertEqual(len(doc["findings"]), 3500)
         self.assertEqual(doc["html_findings_omitted"], 500)
         self.assertEqual(len(json.loads(json.dumps(doc))["findings"]), 3500)
