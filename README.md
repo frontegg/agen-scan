@@ -321,8 +321,8 @@ $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 mkdir -Force input/bundles, report | Out-Null
 # input and report (and all in them): SYSTEM, Administrators and you only. Check that icacls fails no file.
 icacls input, report /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" /T
-if (Get-ChildItem input/bundles) { throw 'input/bundles is not empty: empty it first' }
-$b = @(Get-ChildItem $BUNDLES -Recurse -File -Filter *.tar.gz -ErrorAction Stop)   # every subfolder
+if (Get-ChildItem input/bundles -Force) { throw 'input/bundles is not empty: empty it first' }
+$b = @(Get-ChildItem $BUNDLES -Recurse -File -Force -Filter *.tar.gz -ErrorAction Stop)   # every subfolder
 if (-not $b) { throw 'no bundle found' }
 if ($b | Group-Object Name | Where-Object Count -gt 1) { throw 'two bundles have the same name' }
 $b | Copy-Item -Destination input/bundles/ -ErrorAction Stop   # stops on a failed copy
