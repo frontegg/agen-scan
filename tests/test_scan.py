@@ -246,6 +246,25 @@ class ReportTest(Base):
         page = report.to_html(report.build(analyze(recs), {}, []))
         self.assertNotIn("No finding in its tool data.", page)
 
+    def test_codex_mcp_namespace_names_the_connector(self):
+        extra = [{"type": "response_item", "payload": {"type": "function_call", "name": "search",
+                                                       "namespace": "mcp__jira", "call_id": "k2", "arguments": "{}"}},
+                 {"type": "response_item", "payload": {"type": "function_call", "name": "lookup",
+                                                       "namespace": "crm", "call_id": "k3", "arguments": "{}"}},
+                 {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "k2",
+                                                       "output": f"t {fx.GH_TOKEN}"}}]
+        records = list(device_bundle.read(fx.device_bundle(self.tmp.name, extra_codex=extra))[0])
+        self.assertEqual([r.tool_name for r in records if r.source == "codex" and r.role == TOOL_CALL],
+                         ["shell", "mcp__jira__search", "crm:lookup"])
+        found = [f for f in analyze(records).findings if f.source == "codex" and f.role == TOOL_RESULT]
+        self.assertEqual([(f.tool_name, f.connector) for f in found], [("mcp__jira__search", "jira")])
+
+    def test_a_result_keeps_its_own_connector_when_the_call_has_none(self):
+        recs = [Record("claude_api", "u@x", "c", TOOL_CALL, "{}", tool_name="search", tool_use_id="x"),
+                Record("claude_api", "u@x", "c", TOOL_RESULT, f"t {fx.GH_TOKEN}", tool_name="search", connector="Jira",
+                       tool_use_id="x")]
+        self.assertEqual(analyze(recs).findings[0].connector, "Jira")
+
     def test_a_user_with_only_omitted_findings_says_so(self):
         page = report.to_html(report.build(analyze(self.records()), {}, [], max_findings=0))
         u1 = re.search(r'id="u-1">(.*?)</details>', page, re.S).group(1)

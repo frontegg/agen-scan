@@ -49,7 +49,7 @@ def claude_export(tmp, as_zip=True):
     return tmp
 
 
-def device_bundle(tmp, truncated=False):
+def device_bundle(tmp, truncated=False, extra_codex=()):
     name = "agen-scan-host1-dana-20261110T000000Z"
     cc = [
         {"type": "mode", "mode": "x", "sessionId": "s1"},
@@ -92,7 +92,7 @@ def device_bundle(tmp, truncated=False):
                                      "days": 3 if truncated else 0,
                                      "mcp_inventory": "skipped: no python3" if truncated else "collected"}),
         "claude-code/projects/-Users-dana-repo/s1.jsonl": "\n".join(json.dumps(x) for x in cc) + "\nnot json\n",
-        "codex/sessions/2026/11/02/rollout-x.jsonl": "\n".join(json.dumps(x) for x in codex),
+        "codex/sessions/2026/11/02/rollout-x.jsonl": "\n".join(json.dumps(x) for x in [*codex, *extra_codex]),
         "mcp/claude-code.json": json.dumps(mcp),
         "claude-code/projects/-Users-dana-repo/._s1.jsonl": "\x00binary",
     }
