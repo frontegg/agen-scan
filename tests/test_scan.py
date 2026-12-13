@@ -204,7 +204,15 @@ class ReportTest(Base):
         conn = re.search(r'id="conn-1">(.*?)</details>', page, re.S).group(1)
         self.assertIn("Top 2 tools", conn)
         self.assertIn("2 calls are to other tools.", conn)
-        self.assertIn("<th scope=\"row\">Critical secrets to rotate</th>", page)
+        self.assertIn("2 of 5 findings shown", page)
+        doc = self.doc()
+        page = report.to_html(doc)
+        crit = sum(v["distinct_values"] for v in doc["summary"]["by_rule"].values()
+                   if v["category"] == "credentials" and v["severity"] == "critical")
+        self.assertGreater(crit, 0)
+        self.assertIn('<a href="#secrets-critical">Critical secrets to rotate</a>', page)
+        table_html = page.split('id="secrets-critical"')[1].split("</table>")[0]
+        self.assertEqual(sum(int(n) for n in re.findall(r'<tr><th scope="row">.*?</th><td class="n">(\d+)</td>', table_html)), crit)
 
     def test_a_user_with_only_omitted_findings_says_so(self):
         page = report.to_html(report.build(analyze(self.records()), {}, [], max_findings=0))

@@ -512,7 +512,8 @@ def to_html(doc: dict) -> str:
                            if v["category"] == "credentials" and v["severity"] == "critical")
     totals = table("Totals", ["Item", "Count"], [
         [a("findings", "Findings, all severities"), _num(t["findings"])],
-        ["Critical secrets to rotate", _num(critical_secrets)],
+        [a("secrets-critical", "Critical secrets to rotate") if critical_secrets else "Critical secrets to rotate",
+         _num(critical_secrets)],
         [a("users", "Users at risk"), f'{_num(s["users_at_risk"])} of {_num(t["users"])}'],
         [a("connectors", "Connectors"), _num(len(third))],
         [a("hosts", "Internet hosts called"), _num(hosts_total)]], num={1})
@@ -586,6 +587,8 @@ def to_html(doc: dict) -> str:
                        + "</details>")
     omitted = (f'<p>{_num(doc["html_findings_omitted"])} more findings are in findings.json.</p>'
                if doc["html_findings_omitted"] else "")
+    critical_rows = [[rule_link(k), _num(v["distinct_values"]), _num(v["findings"]), _num(v["users"])]
+                     for k, v in s["by_rule"].items() if v["category"] == "credentials" and v["severity"] == "critical"]
     secrets = [[rule_link(k), _num(v["distinct_values"]), _num(v["occurrences"]), _who(v["users"])]
                for k, v in s["secrets"].items()]
     users = [[user_link(k), _num(v["critical"]), _num(v["high"]), _num(v["findings"]),
@@ -687,7 +690,9 @@ def to_html(doc: dict) -> str:
                         head_col=False) + cut(len(g), "findings")
                 + only_json(conv_totals.get(key, len(g)) - len(g), "of this conversation"))
         conv_rows_html.append(detail(anchor, f'{_tag(worst(g))} <code>{_e(key[1][:13])}</code> · {_e(g[0]["user"])} · '
-                                             f'{_num(len(g))} findings', body, "conversations"))
+                                             + (f'{_num(len(g))} of {_num(conv_totals[key])} findings shown'
+                                                if conv_totals.get(key, len(g)) > len(g) else f'{_num(len(g))} findings'),
+                                             body, "conversations"))
     conv_detail = "".join(conv_rows_html)
     conn_detail_parts = []
     for k, v in doc.get("connectors", {}).items():
@@ -833,6 +838,7 @@ def to_html(doc: dict) -> str:
 {f'<h3>Each severity</h3>{part_note}{sev_detail}' if sev_detail else ""}
 <h3 id="secrets">Exposed secrets to rotate</h3>
 {table("Exposed secrets to rotate", ["Secret type", "Distinct values", "Occurrences", "Users"], secrets, num={1, 2})}
+{f'<h3 id="secrets-critical">Critical secrets to rotate</h3>' + table("Critical secrets to rotate: the total at the top", ["Secret type", "Distinct values", "Findings", "Users"], critical_rows, num={1, 2, 3}) if critical_rows else ""}
 </section>
 
 <section aria-labelledby="users">{h2("users")}
