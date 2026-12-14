@@ -1622,12 +1622,9 @@ class NoOllamaTest(unittest.TestCase):
         self.assertNotIn("ollama", services)
         self.assertNotIn("pull", services)
         self.assertIn("network_mode: none", services["scan"])
-        readme = self.read("README.md")
-        upgrade = re.search(r"^## Upgrade from 0\.1\n.*?(?=^## )", readme, re.M | re.S)
-        self.assertIsNotNone(upgrade)
-        rest = readme.replace(upgrade.group(0), "")
-        rest = re.sub(r"^> \*\*Status:.*$", "", rest, flags=re.M)
-        rest = rest.replace("--ollama-url", "").replace("OLLAMA_URL", "")
+        # The removed options are named only in the CHANGELOG upgrade notes and the reference page.
+        self.assertRegex(self.read("CHANGELOG.md"), r"(?m)^## Upgrade from 0\.1$")
+        rest = self.read("README.md")
         for word in self.WORDS:
             self.assertNotIn(word, rest.lower(), word)
 
