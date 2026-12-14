@@ -1,6 +1,6 @@
 # Reference
 
-Every command, flag, environment variable and exit code of `agen-scan` 1.0.0rc1 (image tag `1.0.0-rc1`).
+Every command, flag, environment variable and exit code of `agen-scan` 1.0.0 (image tag `1.0.0`).
 Back to the [README](../README.md).
 
 - [Commands](#commands)
@@ -28,11 +28,11 @@ Back to the [README](../README.md).
 local model version with its manifest hash:
 
 ```text
-agen-scan 1.0.0rc1
-agenscan-model 1.0.0rc1 (manifest f27de70fb643)
+agen-scan 1.0.0
+agenscan-model 1.0.0 (manifest cb2688230fbf)
 ```
 
-In the image, the command is the entry point: `docker run --rm frontegg/agen-scan:1.0.0-rc1 --version`.
+In the image, the command is the entry point: `docker run --rm frontegg/agen-scan:1.0.0 --version`.
 
 ### agen-scan scan
 
@@ -159,7 +159,7 @@ input it cannot read gives exit 2.
 
 ```sh
 agen-scan inspect ./input/export          # or ./input/export.zip
-docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0-rc1 inspect /input/export
+docker run --rm --network none -v "$PWD/input:/input:ro" frontegg/agen-scan:1.0.0 inspect /input/export
 ```
 
 ### The ./agen-scan wrapper
@@ -236,11 +236,11 @@ it again.
   `tar` exit code (for example on a full disk), so a bundle can be missing or
   cut short. Run `tar -tzf <bundle>` on each bundle: on an error, make it again.
 - Get the scripts without a clone, pinned to this release, from
-  `https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/<file>`.
+  `https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0/collector/<file>`.
   Deploy `collect.sh` and `mcp_inventory.py` together: without
   `mcp_inventory.py` the MCP inventory is skipped.
 
-SHA-256 of the v1.0.0rc1 scripts (`shasum -a 256 <file>`, or
+SHA-256 of the v1.0.0 scripts (`shasum -a 256 <file>`, or
 `Get-FileHash -Algorithm SHA256 <file>`):
 
 | File | SHA-256 |
@@ -266,7 +266,7 @@ with one pre-signed URL for each host and user. Then copy the bundles to
 | `AGEN_SCAN_INPUT` | `./agen-scan`, Compose | The input folder. Default: `input` next to the wrapper, or `./input` for Compose. |
 | `AGEN_SCAN_REPORT` | `./agen-scan`, Compose | The report folder. Default: `agen-scan-report`. |
 | `AGEN_SCAN_PYTHON` | `./agen-scan` | The Python to use. Default `python3`, 3.11 or later. |
-| `AGEN_SCAN_IMAGE` | Compose | The image. Set it to `frontegg/agen-scan:1.0.0-rc1` or a digest: a release candidate has no `latest` tag. |
+| `AGEN_SCAN_IMAGE` | Compose | The image. Set it to `frontegg/agen-scan:1.0.0` or a digest. Default: `latest`. |
 | `AGEN_SCAN_UID`, `AGEN_SCAN_GID` | Compose | The user the containers run as. Default 10001. On Linux set them to `$(id -u)` and `$(id -g)`. |
 | `AGEN_SCAN_DEBUG=1` | `scan` | Print the full traceback of an unexpected error. It can hold prompt text: use it on your own computer only. The other commands always print the traceback. |
 | `AGEN_SCAN_API_BASE` | `fetch-claude`, `scan --fetch-claude` | **For tests only.** Sends the key to another API host. The hidden flag `--base-url` does the same. Never use either with a real key. See [safety.md](safety.md#test-only-api-host). |
@@ -314,9 +314,9 @@ The image is on Docker Hub (`frontegg/agen-scan`) and on
 
 | Tag | What it is |
 |---|---|
-| `1.0.0-rc1` | This release candidate. Published once and never moved. |
-| `1.0.0` | The final release, when the local model passes its hand-labelled gate. Published once and never moved. |
-| `latest` | The highest final release. A release candidate does not move it, so it does not exist before 1.0.0. |
+| `1.0.0` | This release. Published once and never moved. |
+| `<version>-rc<N>` | A release candidate. Published once and never moved. |
+| `latest` | The highest final release. A release candidate does not move it. |
 | `sha-<12 characters>` | An image built from a commit on the main branch, for example `sha-9e717cfc0d86`. Every such image has the local model: `--version` prints an `agenscan-model` line. |
 
 ### Pin by digest
@@ -325,8 +325,8 @@ A tag can move to a new image; a digest cannot change. Pin by digest in CI and i
 regulated use:
 
 ```sh
-docker pull frontegg/agen-scan:1.0.0-rc1
-docker image inspect --format '{{index .RepoDigests 0}}' frontegg/agen-scan:1.0.0-rc1
+docker pull frontegg/agen-scan:1.0.0
+docker image inspect --format '{{index .RepoDigests 0}}' frontegg/agen-scan:1.0.0
 # frontegg/agen-scan@sha256:<digest>
 ```
 
@@ -363,10 +363,10 @@ Add `--format json` to read the result in a pipeline.
 ### Offline computer
 
 ```sh
-docker pull frontegg/agen-scan:1.0.0-rc1
-docker save frontegg/agen-scan:1.0.0-rc1 -o agen-scan-1.0.0-rc1.tar
+docker pull frontegg/agen-scan:1.0.0
+docker save frontegg/agen-scan:1.0.0 -o agen-scan-1.0.0.tar
 # copy the file to the offline computer, then:
-docker load -i agen-scan-1.0.0-rc1.tar
+docker load -i agen-scan-1.0.0.tar
 ```
 
 To save the image for another architecture, add `--platform linux/amd64` (or
@@ -376,8 +376,8 @@ For an install without Docker, download the wheels on a computer with internet, 
 folder, and install with no index:
 
 ```sh
-pip download 'agenscan[model]==1.0.0rc1' -d wheels
-pip install --no-index --find-links wheels 'agenscan[model]==1.0.0rc1'
+pip download 'agenscan[model]==1.0.0' -d wheels
+pip install --no-index --find-links wheels 'agenscan[model]==1.0.0'
 ```
 
 numpy is a binary wheel for one OS, architecture and Python version. When the
@@ -403,7 +403,7 @@ From a clone, `docker-compose.yml` has three services. `scan` and `inspect`
 have no network. `fetch` has the network and is only for the Compliance API.
 
 ```sh
-export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0-rc1     # there is no latest tag for a release candidate
+export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0     # pin the version, not latest
 export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)   # Linux
 mkdir -p input agen-scan-report
 docker compose pull scan

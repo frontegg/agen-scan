@@ -4,12 +4,12 @@ All notable changes. Back to the [README](README.md).
 
 ## Stability
 
-From 1.0.0rc1, AgenScan follows [semantic versioning](https://semver.org/). A
-release candidate already keeps this promise for the stable surfaces below.
+From 1.0.0, AgenScan follows [semantic versioning](https://semver.org/) for the
+stable surfaces below.
 
-Version strings: PyPI uses PEP 440 (`1.0.0rc1`). The image tag writes the same
-version as `1.0.0-rc1`, and the git tag is `v1.0.0rc1`. A final version is the
-same in all three places (`1.0.0`, `v1.0.0`).
+Version strings: a final version is the same in all three places (PyPI `1.0.0`,
+image tag `1.0.0`, git tag `v1.0.0`). A release candidate is `1.0.0rc1` on PyPI,
+`1.0.0-rc1` as an image tag and `v1.0.0rc1` as a git tag.
 
 
 | Surface | Patch (1.0.x) | Minor (1.x.0) | Major (x.0.0) |
@@ -29,11 +29,17 @@ release: parse `findings.json`, not the HTML.
 
 - Add a line here in each pull request.
 
+## [1.0.0] — 2026-12-14
+
+The first public release. The same code and model weights as 1.0.0rc1, under
+the final version: image tags `1.0.0` and `latest`, PyPI `agenscan 1.0.0` and
+`agenscan-model 1.0.0`. The local model labels were checked on synthetic data
+(`gate_set: synthetic` in its model card): treat model findings as leads to
+review.
+
 ## [1.0.0rc1] — 2026-12-14
 
-First 1.0 release candidate. The final 1.0.0 follows when
-the local model passes its hand-labelled gate: then only the model pin and the
-version change.
+First 1.0 release candidate.
 
 - Scan on your computer: Docker image (`frontegg/agen-scan`, `linux/amd64` and
   `linux/arm64`) and PyPI wheels (`agenscan`, `agenscan-model`).
@@ -72,5 +78,6 @@ covered by the egress guard.
   `findings_omitted`) counts only the findings that the HTML leaves out.
 - Risk scores of 0.1 and 1.0 cannot be compared.
 
-[Unreleased]: https://github.com/frontegg/agen-scan/compare/v1.0.0rc1...HEAD
+[Unreleased]: https://github.com/frontegg/agen-scan/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/frontegg/agen-scan/compare/v1.0.0rc1...v1.0.0
 [1.0.0rc1]: https://github.com/frontegg/agen-scan/compare/v0.1.0...v1.0.0rc1

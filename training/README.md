@@ -30,6 +30,13 @@ Nothing here is part of the installed wheel.
 
 To make new data, run `python3 -m training.generate train` and `python3 -m training.generate test`.
 
+## 1.0.0
+
+The rc1 weights under the final version: only the `MANIFEST.json` version, `__init__.__version__` and the
+model card title changed. Gate set: `synthetic`, as rc1.
+
+- Manifest SHA-256: `cb2688230fbf5029ecc952013f313ac00b1a24b811c770903b335c3b494699a7`
+
 ## rc1 (1.0.0rc1)
 
 Trained once. Nobody retrains rc1. A rebuild of the same weights with another `chunk` is allowed.

@@ -37,7 +37,8 @@ disclosure date.
 
 | Version | Supported |
 |---|---|
-| 1.0.0rc1 and 1.0.x | Yes |
+| 1.0.x | Yes |
+| 1.0.0rc1 | No: use 1.0.0 |
 | 0.1 | No |
 
 Limits that are documented in [docs/safety.md](docs/safety.md) (for example

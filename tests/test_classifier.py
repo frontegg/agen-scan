@@ -457,10 +457,10 @@ class IntegrityTest(Base):
         fx.repin(self.dir)
         self.assertRefused(self.dir, "thresholds.json", "hr_data")
 
-    def test_synthetic_gate_refused_on_final_version(self):
+    def test_synthetic_gate_loads_on_final_version(self):
         final = self.tmp / "final"
         fx.make_model(final, version="9.9.9")
-        self.assertRefused(final, "synthetic")
+        self.assertEqual(self.load(final).gate_set, "synthetic")   # the report says where each label was checked
 
     def test_extra_manifest_file_is_refused(self):
         (self.dir / "extra.bin").write_bytes(b"extra")

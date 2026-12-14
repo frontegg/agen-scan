@@ -156,6 +156,9 @@ move, so the order matters.
    grep -n '1\.0\.0-\{0,2\}rc1' README.md docs/reference.md docs/troubleshooting.md   # must print nothing
    ```
 
+   A new model pin also changes the 12-character manifest hash that
+   `--version` prints: replace it in `README.md` and `docs/reference.md`.
+
    Update `SECURITY.md` and `CHANGELOG.md` by hand.
 5. Merge the version change. `image.yml` waits for approval in the ghcr
    environment. The git tag `v<version>` does not exist yet.
@@ -171,7 +174,8 @@ move, so the order matters.
    `release.yml` from main for each wheel, first `stage=model` (unless skipped), then
    `stage=core`: `gh workflow run release.yml --ref main -f sha=<release commit>
    -f draft=v<version> -f index=pypi -f stage=model`. Use `index=testpypi` for
-   a trial run.
+   a trial run. Then publish the GitHub release `v<version>`: the README demo
+   downloads `claude-export.zip` from it, and a draft's files are not public.
 8. Check the result: `docker pull`, `gh attestation verify`, `--version`,
    `pipx install 'agenscan[model]==<version>'`, and the demo scan in the
    README.
