@@ -1,8 +1,8 @@
 # AgenScan (`agen-scan`)
 
 [![test](https://github.com/frontegg/agen-scan/actions/workflows/test.yml/badge.svg)](https://github.com/frontegg/agen-scan/actions/workflows/test.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/LICENSE)
-[![Docker image 1.0.0-rc1](https://img.shields.io/badge/docker-1.0.0--rc1-blue.svg)](https://hub.docker.com/r/frontegg/agen-scan/tags)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/frontegg/agen-scan/blob/v1.0.0/LICENSE)
+[![Docker image 1.0.0](https://img.shields.io/badge/docker-1.0.0-blue.svg)](https://hub.docker.com/r/frontegg/agen-scan/tags)
 [![PyPI](https://img.shields.io/pypi/v/agenscan?include_prereleases&label=pypi)](https://pypi.org/project/agenscan/)
 
 **Find the secrets, passwords, personal data and confidential documents that
@@ -24,22 +24,22 @@ demo, go to [Quick start](#quick-start). You need only Docker (running).
 
 ```sh
 mkdir -p agen-scan-demo/demo agen-scan-demo/report && cd agen-scan-demo
-curl -fsSL -o demo/claude-export.zip https://github.com/frontegg/agen-scan/releases/download/v1.0.0rc1/claude-export.zip
+curl -fsSL -o demo/claude-export.zip https://github.com/frontegg/agen-scan/releases/download/v1.0.0/claude-export.zip
 docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   -v "$PWD/demo:/input:ro" -v "$PWD/report:/report" \
-  frontegg/agen-scan:1.0.0-rc1 scan --claude-export /input/claude-export.zip --out /report
+  frontegg/agen-scan:1.0.0 scan --claude-export /input/claude-export.zip --out /report
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
 mkdir -Force agen-scan-demo/demo, agen-scan-demo/report; cd agen-scan-demo
-Invoke-WebRequest -OutFile demo/claude-export.zip https://github.com/frontegg/agen-scan/releases/download/v1.0.0rc1/claude-export.zip
+Invoke-WebRequest -OutFile demo/claude-export.zip https://github.com/frontegg/agen-scan/releases/download/v1.0.0/claude-export.zip
 docker run --rm --network none --read-only --cap-drop ALL `
   --security-opt no-new-privileges `
   -v "${PWD}/demo:/input:ro" -v "${PWD}/report:/report" `
-  frontegg/agen-scan:1.0.0-rc1 scan --claude-export /input/claude-export.zip --out /report
+  frontegg/agen-scan:1.0.0 scan --claude-export /input/claude-export.zip --out /report
 ```
 
 The downloads (this file and, on the first run, the Docker image) are the only
@@ -64,7 +64,7 @@ the real secrets, personal data, users and tools of your organization:
 
 ## What you get
 
-![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://github.com/frontegg/agen-scan/raw/v1.0.0rc1/docs/images/report.png)
+![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://github.com/frontegg/agen-scan/raw/v1.0.0/docs/images/report.png)
 *The report of the synthetic demo above. No real data.*
 
 | Section | What you see |
@@ -90,10 +90,8 @@ the real secrets, personal data, users and tools of your organization:
 - **Offline:** `docker run --network none` is the guarantee. The egress guard
   also stops the scan if Python code tries a network or process call (exit 4).
 
-**1.0.0-rc1 is a release candidate** (PyPI `1.0.0rc1`, image tag `1.0.0-rc1`,
-git tag `v1.0.0rc1`). The final 1.0.0 follows when the local model passes its
-hand-labelled gate. The CLI flags, exit codes and `findings.json` schema
-(`schema_version: 2`) are stable: see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md#stability).
+**Version 1.0.0** (PyPI, image tag and git tag `v1.0.0`). The CLI flags,
+exit codes and `findings.json` schema (`schema_version: 2`) are stable: see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0/CHANGELOG.md#stability).
 
 ## Contents
 
@@ -119,7 +117,7 @@ agen_scan_docker() {
   docker run --rm --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
     -v "$PWD/input:/input:ro" -v "$PWD/report:/report" \
-    frontegg/agen-scan:1.0.0-rc1 "$@"
+    frontegg/agen-scan:1.0.0 "$@"
 }
 ```
 
@@ -129,7 +127,7 @@ function agen_scan_docker {
   docker run --rm --network none --read-only --cap-drop ALL `
     --security-opt no-new-privileges `
     -v "${PWD}/input:/input:ro" -v "${PWD}/report:/report" `
-    frontegg/agen-scan:1.0.0-rc1 @args
+    frontegg/agen-scan:1.0.0 @args
 }
 ```
 
@@ -152,7 +150,7 @@ Findings do not change the exit code: [Read the report](#read-the-report).
   Dropbox): the input holds prompt text.
 - Docker Desktop: give it 6 GB of memory or more. The image is multi-arch
   (amd64 and arm64, so Apple Silicon works). CI runs the scan test on amd64 only.
-- For CI or a regulated run, pin the digest, not the tag: [Pin by digest](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#pin-by-digest).
+- For CI or a regulated run, pin the digest, not the tag: [Pin by digest](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#pin-by-digest).
 
 ## Pick your data source
 
@@ -214,7 +212,7 @@ read -rs ANTHROPIC_COMPLIANCE_ACCESS_KEY && export ANTHROPIC_COMPLIANCE_ACCESS_K
 docker run --rm -e ANTHROPIC_COMPLIANCE_ACCESS_KEY --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   -v "$PWD/input:/input" \
-  frontegg/agen-scan:1.0.0-rc1 fetch-claude --out /input/claude-api --since-days 90
+  frontegg/agen-scan:1.0.0 fetch-claude --out /input/claude-api --since-days 90
 unset ANTHROPIC_COMPLIANCE_ACCESS_KEY
 ```
 
@@ -225,11 +223,11 @@ $env:ANTHROPIC_COMPLIANCE_ACCESS_KEY = Read-Host -MaskInput 'Key'
 docker run --rm -e ANTHROPIC_COMPLIANCE_ACCESS_KEY --read-only --cap-drop ALL `
   --security-opt no-new-privileges `
   -v "${PWD}/input:/input" `
-  frontegg/agen-scan:1.0.0-rc1 fetch-claude --out /input/claude-api --since-days 90
+  frontegg/agen-scan:1.0.0 fetch-claude --out /input/claude-api --since-days 90
 Remove-Item Env:ANTHROPIC_COMPLIANCE_ACCESS_KEY
 ```
 
-Windows PowerShell 5.1 has no `-MaskInput`: [set the key](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#agen-scan-fetch-claude).
+Windows PowerShell 5.1 has no `-MaskInput`: [set the key](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#agen-scan-fetch-claude).
 
 It ends with `fetched N chats and M sessions into /input/claude-api (R requests)`.
 Read the `note:` lines above it: they say what could not be read.
@@ -250,7 +248,7 @@ Read the `note:` lines above it: they say what could not be read.
 agen_scan_docker scan --claude-api-dump /input/claude-api --out /report
 ```
 
-Every fetch flag and retry rule: [fetch-claude](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#agen-scan-fetch-claude).
+Every fetch flag and retry rule: [fetch-claude](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#agen-scan-fetch-claude).
 
 ### ChatGPT export
 
@@ -293,15 +291,15 @@ paths. On macOS and Linux, when it finds `python3`, it also writes an MCP server
 inventory (names and hosts, never env or header values); else it prints
 `mcp inventory: skipped: no python3`. It copies only from a fixed allowlist of
 paths, never a credential file. As root it follows symlinks in a user's home;
-see the [limits](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector). A transcript can still hold a secret that a user pasted or a tool printed: the scan finds those.
+see the [limits](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#device-collector). A transcript can still hold a secret that a user pasted or a tool printed: the scan finds those.
 
 **Step 1: run it on each device** (as root, for every user). Get the scripts pinned to this release
-and check them against the SHA-256 values in [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector).
+and check them against the SHA-256 values in [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#device-collector).
 The script and its hash come from the same repo and tag, so the check catches a corrupt download, not a compromised repo.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/collect.sh
-curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/mcp_inventory.py
+curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0/collector/collect.sh
+curl -fsSLO https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0/collector/mcp_inventory.py
 shasum -a 256 collect.sh mcp_inventory.py         # Linux: sha256sum collect.sh mcp_inventory.py
 BUNDLES=/var/db/agen-scan-bundles                 # Linux: /var/lib/agen-scan-bundles
 sudo install -d -m 700 -o root -g 0 "$BUNDLES"    # root-only: no other user can read or replace bundles
@@ -315,7 +313,7 @@ Windows (PowerShell as administrator; the script sets no permissions, so make
 the folder first for SYSTEM and Administrators only):
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/collector/collect.ps1 -OutFile collect.ps1 -UseBasicParsing
+Invoke-WebRequest https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0/collector/collect.ps1 -OutFile collect.ps1 -UseBasicParsing
 Get-FileHash -Algorithm SHA256 collect.ps1         # compare with reference.md
 $BUNDLES = 'C:\ProgramData\agen-scan-bundles'
 New-Item -ItemType Directory -Force $BUNDLES | Out-Null
@@ -326,7 +324,7 @@ powershell -ExecutionPolicy Bypass -File .\collect.ps1 -Out $BUNDLES -Days 30 -A
 **Step 2: put the bundles in ./input.** Bundles are mode 0600 and owned by
 root, so copy as root and take ownership. From many devices, move them by hand
 (`sudo scp` or a USB drive, keep mode 0600) or with the MDM, uploads and every
-option: [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector).
+option: [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#device-collector).
 On the scan computer (own-user run: `BUNDLES=$HOME/agen-scan-bundles`, no `sudo`):
 
 ```sh
@@ -382,7 +380,7 @@ The scan does not remove duplicates. These rules keep the counts true:
 
 `--pseudonymize-users` replaces user names and emails with pseudonyms.
 Conversation IDs, connector names and internet hosts stay, so the report is not
-anonymous: see [what stays](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md#output-files).
+anonymous: see [what stays](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/output.md#output-files).
 
 ## Read the report
 
@@ -401,9 +399,9 @@ report has no script and makes no external request.
 Complete coverage = all parts of a multi-part Claude export are in `input/export` (the scan reads only the parts it finds), exit 0, `0 unrecognized items` on every `read` line, no `note:` lines from
 the fetch or the readers, and no "The input has limits" items other than the expected ones for
 device bundles (`the bundle covers the last N days only.`, and `MCP inventory skipped: windows.` or
-`MCP inventory skipped: no python3.` for a Windows or no-python3 bundle). How to check: [the result](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md#check-that-the-result-is-right), [the scan stays offline](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md#check-that-the-scan-stays-on-this-computer).
+`MCP inventory skipped: no python3.` for a Windows or no-python3 bundle). How to check: [the result](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/output.md#check-that-the-result-is-right), [the scan stays offline](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/safety.md#check-that-the-scan-stays-on-this-computer).
 
-Each part of the report, the 10 categories and the risk score: [docs/output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md).
+Each part of the report, the 10 categories and the risk score: [docs/output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/output.md).
 
 ## Clean up after the scan
 
@@ -430,17 +428,17 @@ and keep `report/` only as long as your policy allows.
 Python 3.11 or later.
 
 ```sh
-pipx install 'agenscan[model]==1.0.0rc1'
-agen-scan --version       # agen-scan 1.0.0rc1, then agenscan-model 1.0.0rc1 (manifest f27de70fb643)
+pipx install 'agenscan[model]==1.0.0'
+agen-scan --version       # agen-scan 1.0.0, then agenscan-model 1.0.0 (manifest f27de70fb643)
 agen-scan scan --claude-export ./input/export --out ./report
 ```
 
 - Local commands use local paths (`./input/...`), not `/input/...`.
-- Rules only, no numpy: `pipx install agenscan==1.0.0rc1` and `--model off` (6 categories not scanned).
+- Rules only, no numpy: `pipx install agenscan==1.0.0` and `--model off` (6 categories not scanned).
 - macOS `/usr/bin/python3` is 3.9: install a newer Python. Windows: use Docker or WSL2.
 - In a terminal, the scan opens `report.html` at the end. `--no-open` stops that.
 - The image and `agenscan[model]` hold the local model. A clone has none: scan with `--model off`,
-  or see [Local model from a clone](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/development.md#local-model-from-a-clone).
+  or see [Local model from a clone](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/development.md#local-model-from-a-clone).
 
 ## When it fails
 
@@ -456,7 +454,7 @@ agen-scan scan --claude-export ./input/export --out ./report
 | `error: <class> in <module>. This is a bug: …` (exit 1) | Report it with that line and `--version`. |
 | `error: <event> from <module> was blocked during the scan.` (exit 4) | Report it with that line. `--model off` scans with the rules only. |
 
-Every symptom: [docs/troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md). Every exit code: [Exit codes](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#exit-codes).
+Every symptom: [docs/troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/troubleshooting.md). Every exit code: [Exit codes](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#exit-codes).
 
 ## Safety in short
 
@@ -464,7 +462,7 @@ Every symptom: [docs/troubleshooting.md](https://github.com/frontegg/agen-scan/b
   (Linux, macOS).
 - The egress guard blocks network and process calls from Python code. It is not
   a barrier against native code:
-  [docs/safety.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md).
+  [docs/safety.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/safety.md).
 - `fetch-claude` uses the network, before the scan and without the guard.
 - The local model is pinned by hash and never downloads a file.
 
@@ -472,32 +470,32 @@ Check where the image came from, then run it by digest (`gh` needs
 `gh auth login`):
 
 ```sh
-docker pull frontegg/agen-scan:1.0.0-rc1
-docker image inspect --format '{{index .RepoDigests 0}}' frontegg/agen-scan:1.0.0-rc1
+docker pull frontegg/agen-scan:1.0.0
+docker image inspect --format '{{index .RepoDigests 0}}' frontegg/agen-scan:1.0.0
 gh attestation verify oci://docker.io/frontegg/agen-scan@sha256:<digest> --repo frontegg/agen-scan
 ```
 
-Then use `frontegg/agen-scan@sha256:<digest>` in place of the tag: [Check the image](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#check-the-image).
+Then use `frontegg/agen-scan@sha256:<digest>` in place of the tag: [Check the image](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md#check-the-image).
 
 ## Documentation and support
 
 | Page | What it holds |
 |---|---|
-| [reference.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md) | Every command, flag, variable and exit code; the collector; Docker, Compose and CI |
-| [output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/output.md) | The report, the 10 categories, the risk score, the forensic lab |
-| [safety.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/safety.md) | The egress guard, `--isolate`, masks, how to check a scan |
-| [troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md) | Symptoms, fixes, bug report checklist |
-| [development.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/development.md) | Layout, tests, image build, release checklist |
-| [CHANGELOG.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md) | Versions and the stability promise |
+| [reference.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/reference.md) | Every command, flag, variable and exit code; the collector; Docker, Compose and CI |
+| [output.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/output.md) | The report, the 10 categories, the risk score, the forensic lab |
+| [safety.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/safety.md) | The egress guard, `--isolate`, masks, how to check a scan |
+| [troubleshooting.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/troubleshooting.md) | Symptoms, fixes, bug report checklist |
+| [development.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/development.md) | Layout, tests, image build, release checklist |
+| [CHANGELOG.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/CHANGELOG.md) | Versions and the stability promise |
 
 - **Bugs and questions:** [GitHub Issues](https://github.com/frontegg/agen-scan/issues).
   The Bug report form needs `--version`, the command line, and the exit code
-  and error lines: [Report a bug](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/troubleshooting.md#report-a-bug).
+  and error lines: [Report a bug](https://github.com/frontegg/agen-scan/blob/v1.0.0/docs/troubleshooting.md#report-a-bug).
   Never attach prompt text, an export or `forensic/`.
 - **Security issues:** no public issue. See
-  [SECURITY.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/SECURITY.md).
-- **Contributing:** [CONTRIBUTING.md](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CONTRIBUTING.md)
-  and the [Code of Conduct](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CODE_OF_CONDUCT.md).
+  [SECURITY.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/SECURITY.md).
+- **Contributing:** [CONTRIBUTING.md](https://github.com/frontegg/agen-scan/blob/v1.0.0/CONTRIBUTING.md)
+  and the [Code of Conduct](https://github.com/frontegg/agen-scan/blob/v1.0.0/CODE_OF_CONDUCT.md).
 - Maintained by Frontegg (Agen.co). Free tool, best-effort support.
 - License: Apache-2.0. The model weights are a fine-tuned copy of
   potion-base-8M (MIT), trained with CUAD (CC BY 4.0): see

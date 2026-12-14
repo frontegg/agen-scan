@@ -5,9 +5,9 @@
 #   3. docker compose run --rm scan --claude-export /input/export.zip
 #
 # Every service uses the published image: AGEN_SCAN_IMAGE, default frontegg/agen-scan:latest.
-# latest is the highest final version; it exists from the first final release (1.0.0). A release candidate
-# never moves latest. Before 1.0.0, set the release candidate (or a commit image, sha-<commit>):
-#   export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0-rc1
+# latest is the highest final version. A release candidate never moves latest. To pin a version (or a commit
+# image, sha-<commit>):
+#   export AGEN_SCAN_IMAGE=frontegg/agen-scan:1.0.0
 #
 # On Linux, first run `export AGEN_SCAN_UID=$(id -u) AGEN_SCAN_GID=$(id -g)`,
 # so that the containers can write the report and the fetch folder.
