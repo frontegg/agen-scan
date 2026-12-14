@@ -166,9 +166,10 @@ they do not add to the score. Scores from 0.1 and 1.0 cannot be compared.
    bundles: `the bundle covers the last N days only.`, and
    `MCP inventory skipped: windows.` or `MCP inventory skipped: no python3.`
    for a Windows or no-python3 bundle. Each item starts with `<user>@<host>: `.
-5. Run the scan on the synthetic export of
-   [Try it now](../README.md#try-it-now-about-2-minutes).
-   `demo/expected.json` lists the planted rule findings. This command compares
+5. Make the synthetic export in a clone: `python3 -m tests.synthetic --out demo`
+   writes `demo/claude-export.zip` (the file of
+   [Try it now](../README.md#try-it-now-about-2-minutes)) and `demo/expected.json`.
+   Scan the ZIP as in Try it now. `demo/expected.json` lists the planted rule findings. This command compares
    them with `report/findings.json` and prints `PASS` or the rules that differ
    (the local model adds findings of its own; they are not in the list):
 
