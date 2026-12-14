@@ -309,8 +309,7 @@ Messages of the local model:
 
 ### Image tags
 
-The image is on Docker Hub (`frontegg/agen-scan`) and on
-`ghcr.io/frontegg/agen-scan`.
+The public image is on Docker Hub: `frontegg/agen-scan`.
 
 | Tag | What it is |
 |---|---|
@@ -336,13 +335,12 @@ Then [check that digest](#check-the-image), and use
 
 ### Check the image
 
-Every published image has a provenance attestation on both registries. It needs
+Every published image has a provenance attestation. It needs
 the GitHub CLI and `gh auth login`. Check the digest that you pin, not only the
 tag:
 
 ```sh
 gh attestation verify oci://docker.io/frontegg/agen-scan@sha256:<digest> --repo frontegg/agen-scan
-gh attestation verify oci://ghcr.io/frontegg/agen-scan@sha256:<digest> --repo frontegg/agen-scan
 ```
 
 Add `--format json` to read the result in a pipeline.
