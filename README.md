@@ -24,10 +24,11 @@ network, and writes one HTML report.
 |---|---|
 | Risk score | A score of 0–100, its drivers, and the first actions to take |
 | Findings | Each secret, personal-data and confidential finding, by severity, category and month |
-| Secrets to rotate | The exposed keys and tokens, critical first, masked |
+| Exposed secrets to rotate | The exposed keys and tokens, critical first, masked |
 | Users | The users with the most risk, and the findings of each user |
-| Connectors and tools | The connectors and tools that users call, and the internet hosts in the tool calls |
-| MCP servers | The MCP servers on each device (names and hosts only) |
+| Conversations | Each conversation with findings: its user, and each finding masked |
+| Connectors and internet hosts | The connectors, the most used tools, and the internet hosts in the tool calls |
+| MCP servers on devices | The MCP servers on each device: the name, and the host or the command and package (never env or header values) |
 | Remediation plan | The steps to fix each risk, in order |
 | Coverage | The inputs and parsers that ran, and the limits of this scan |
 
