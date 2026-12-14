@@ -6,6 +6,8 @@ __pycache__/
 /input/
 /agen-scan-report/
 *.zip
+# The one exception: the synthetic README demo, kept equal to tests.synthetic by tests/test_demo_export.py.
+!docs/demo/claude-export.zip
 *.tar.gz
 manifest-*.json
 findings.json

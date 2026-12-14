@@ -16,14 +16,15 @@ in the scan. No AI service. One HTML report.**
 
 ## Try it now (about 2 minutes)
 
-No real data. You need Docker (running), `git` and Python 3.9 or later.
+This demo only shows you what the report looks like. It scans a small
+synthetic export, with no real data. The value is in your own data: after the
+demo, go to [Quick start](#quick-start). You need only Docker (running).
 
 **macOS and Linux:**
 
 ```sh
-git clone --branch v1.0.0rc1 --depth 1 https://github.com/frontegg/agen-scan.git && cd agen-scan
-python3 -m tests.synthetic --out demo   # writes a synthetic Claude export, then prints a JSON summary
-mkdir -p report
+mkdir -p agen-scan-demo/demo agen-scan-demo/report && cd agen-scan-demo
+curl -fsSL -o demo/claude-export.zip https://github.com/frontegg/agen-scan/raw/main/docs/demo/claude-export.zip
 docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   -v "$PWD/demo:/input:ro" -v "$PWD/report:/report" \
@@ -33,14 +34,16 @@ docker run --rm --network none --read-only --cap-drop ALL \
 **Windows (PowerShell):**
 
 ```powershell
-git clone --branch v1.0.0rc1 --depth 1 https://github.com/frontegg/agen-scan.git; cd agen-scan
-python -m tests.synthetic --out demo
-mkdir -Force report
+mkdir -Force agen-scan-demo/demo, agen-scan-demo/report; cd agen-scan-demo
+Invoke-WebRequest -OutFile demo/claude-export.zip https://github.com/frontegg/agen-scan/raw/main/docs/demo/claude-export.zip
 docker run --rm --network none --read-only --cap-drop ALL `
   --security-opt no-new-privileges `
   -v "${PWD}/demo:/input:ro" -v "${PWD}/report:/report" `
   frontegg/agen-scan:1.0.0-rc1 scan --claude-export /input/claude-export.zip --out /report
 ```
+
+The download is the only network step. The scan itself runs with `--network none`.
+To make the same export yourself from a clone: `python3 -m tests.synthetic --out demo`.
 
 The last lines of the output (the counts can differ):
 
@@ -53,6 +56,10 @@ wrote /report/report.html
 ```
 
 `0 unrecognized items` means the whole input was read. Open `report/report.html`.
+
+**Now scan your own data.** The demo findings are planted. Your report shows
+the real secrets, personal data, users and tools of your organization:
+[Quick start](#quick-start), then [Pick your data source](#pick-your-data-source).
 
 ## What you get
 
@@ -89,7 +96,7 @@ hand-labelled gate. The CLI flags, exit codes and `findings.json` schema
 
 ## Contents
 
-- [Try it now (about 2 minutes)](#try-it-now-about-2-minutes)
+- [Try it now (about 2 minutes)](#try-it-now-about-2-minutes): see the report on demo data
 - [What you get](#what-you-get)
 - [Quick start](#quick-start)
 - [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#compliance-api), [ChatGPT export](#chatgpt-export), [Device collector](#device-collector)
