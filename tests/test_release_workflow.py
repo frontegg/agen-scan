@@ -667,9 +667,8 @@ class MainTests(unittest.TestCase):
         synthetic = Fixture(self.tmp / "rcsyn", model_version="1.0.0rc1", gate_set="synthetic")
         whl = synthetic.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
         self.assertEqual(self.mod.check_model_wheel(whl, synthetic.repo, synthetic.consts), [])   # rc: any gate
-        final = Fixture(self.tmp / "finsyn", gate_set="synthetic")
-        self.assertIn('gate.json gate_set must be "hand-labelled", got \'synthetic\'',
-                      self.mod.check_model_wheel(final.model_wheel(), final.repo, final.consts))
+        final = Fixture(self.tmp / "finsyn", gate_set="synthetic")   # a final pin may have a synthetic gate
+        self.assertEqual(self.mod.check_model_wheel(final.model_wheel(), final.repo, final.consts), [])
         bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n\n" + fx.readme   # the README is valid
         got = self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts)
         self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)  # no extra

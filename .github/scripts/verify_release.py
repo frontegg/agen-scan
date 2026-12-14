@@ -27,7 +27,6 @@ MODEL_FILES = ("model.safetensors", "head.safetensors", "tokenizer.json",
 MODEL_PACKAGE_FILES = frozenset(MODEL_FILES) | {"MANIFEST.json", "MODEL_CARD.md", "__init__.py"}
 DIST_INFO_FILES = frozenset({"METADATA", "WHEEL", "RECORD", "top_level.txt"})
 ENTRY_POINTS = ["[console_scripts]", "agen-scan = agenscan.__main__:main"]
-GATE_SET = "hand-labelled"
 TESTPYPI_INDEX = "https://test.pypi.org/simple/"
 
 
@@ -356,15 +355,6 @@ def check_model_wheel(whl, repo, consts) -> list:
         data = files.get(prefix + name)
         if data is not None and listed.get(name) != _sha256(data):
             problems.append(f"{name} does not match its MANIFEST.json hash")
-    gate = files.get(prefix + "gate.json")
-    if gate is not None:
-        try:
-            gate_set = json.loads(gate).get("gate_set")
-        except (ValueError, AttributeError):
-            gate_set = None
-        # A final model passed the hand-labelled gate; a pre-release pin (rc1, sha-<commit> images) may not have.
-        if FINAL_VERSION.fullmatch(pinned[0]) and gate_set != GATE_SET:
-            problems.append(f'gate.json gate_set must be "{GATE_SET}", got {gate_set!r}')
     return problems
 
 

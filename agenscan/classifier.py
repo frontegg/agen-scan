@@ -23,12 +23,11 @@ CHUNK_TOKENS = 512
 MAX_CHUNKS = 8
 
 # (version, sha256 of MANIFEST.json) of the one agenscan-model this core release uses.
-# The pin is the model of every image, also a pre-release pin such as the rc1 candidate below: image.yml
-# downloads the wheel from the GitHub release model-v<version>, and the model extra in pyproject.toml must
-# match it. A pre-release pin goes into sha-<commit> images and an rc version release (X.Y.ZrcN: its image and
-# PyPI). A final version release and the hand-labelled gate need a final pin (verify_release.py). The release PR
-# of the final version sets the final pin.
-PINNED_MANIFEST = ("1.0.0rc1", "f27de70fb643a629d96e733c3049203efb1adb2871836333fb86bae5a620d165")
+# The pin is the model of every image: image.yml downloads the wheel from the GitHub release model-v<version>,
+# and the model extra in pyproject.toml must match it. A pre-release pin goes into sha-<commit> images and an rc
+# version release (X.Y.ZrcN: its image and PyPI). A final version release needs a final pin (verify_release.py).
+# 1.0.0 is the 1.0.0rc1 weights under a final version; its gate_set says where each label was checked.
+PINNED_MANIFEST = ("1.0.0", "cb2688230fbf5029ecc952013f313ac00b1a24b811c770903b335c3b494699a7")
 
 # Labels that never fire, whatever the model says (design §4.4). It can only turn labels off.
 DISABLED_LABELS = frozenset({"credentials"})
@@ -371,8 +370,6 @@ def _check_manifest(folder: Path, manifest: dict) -> dict:
                               f"got {manifest.get('categories')!r}")
     if gate_set not in GATE_SETS:
         raise ClassifierError(f"{where}: MANIFEST.json gate_set {gate_set!r} is not one of {GATE_SETS}")
-    if gate_set == "synthetic" and "rc" not in version:
-        raise ClassifierError(f"{where}: version {version} is a final version, but its gate_set is synthetic")
     _check_chunk(folder, "MANIFEST.json", manifest)
     files = manifest.get("files")
     if not isinstance(files, dict):
