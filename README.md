@@ -31,7 +31,7 @@ network, and writes one HTML report.
 | Remediation plan | The steps to fix each risk, in order |
 | Coverage | The inputs and parsers that ran, and the limits of this scan |
 
-![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/docs/images/report.png)
+![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://github.com/frontegg/agen-scan/raw/v1.0.0rc1/docs/images/report.png)
 *The report of the synthetic demo below. No real data.*
 
 **1.0.0-rc1 is a release candidate** (PyPI `1.0.0rc1`, image tag `1.0.0-rc1`,
