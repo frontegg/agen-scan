@@ -335,7 +335,7 @@ Then [check that digest](#check-the-image), and use
 
 ### Check the image
 
-Every published image has a provenance attestation on both registries. It needs
+Every published image has a provenance attestation. It needs
 the GitHub CLI and `gh auth login`. Check the digest that you pin, not only the
 tag:
 
