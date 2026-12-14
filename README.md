@@ -24,7 +24,7 @@ demo, go to [Quick start](#quick-start). You need only Docker (running).
 
 ```sh
 mkdir -p agen-scan-demo/demo agen-scan-demo/report && cd agen-scan-demo
-curl -fsSL -o demo/claude-export.zip https://github.com/frontegg/agen-scan/raw/main/docs/demo/claude-export.zip
+curl -fsSL -o demo/claude-export.zip https://github.com/frontegg/agen-scan/releases/download/v1.0.0rc1/claude-export.zip
 docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   -v "$PWD/demo:/input:ro" -v "$PWD/report:/report" \
@@ -35,15 +35,16 @@ docker run --rm --network none --read-only --cap-drop ALL \
 
 ```powershell
 mkdir -Force agen-scan-demo/demo, agen-scan-demo/report; cd agen-scan-demo
-Invoke-WebRequest -OutFile demo/claude-export.zip https://github.com/frontegg/agen-scan/raw/main/docs/demo/claude-export.zip
+Invoke-WebRequest -OutFile demo/claude-export.zip https://github.com/frontegg/agen-scan/releases/download/v1.0.0rc1/claude-export.zip
 docker run --rm --network none --read-only --cap-drop ALL `
   --security-opt no-new-privileges `
   -v "${PWD}/demo:/input:ro" -v "${PWD}/report:/report" `
   frontegg/agen-scan:1.0.0-rc1 scan --claude-export /input/claude-export.zip --out /report
 ```
 
-The download is the only network step. The scan itself runs with `--network none`.
-To make the same export yourself from a clone: `python3 -m tests.synthetic --out demo`.
+The downloads (this file and, on the first run, the Docker image) are the only
+network steps. The scan itself runs with `--network none`. The file is the
+output of `python3 -m tests.synthetic --out demo`, attached to the release.
 
 The last lines of the output (the counts can differ):
 

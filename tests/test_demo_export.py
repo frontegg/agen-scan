@@ -1,31 +1,20 @@
-"""docs/demo/claude-export.zip is the README demo: it must stay the synthetic export of tests.synthetic."""
+"""The README demo downloads the synthetic export from the release of this version."""
 import os
-import tempfile
+import re
 import unittest
-import zipfile
 
-from tests import synthetic
+import agenscan
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEMO = os.path.join(ROOT, "docs", "demo", "claude-export.zip")
-
-
-def _members(path):
-    with zipfile.ZipFile(path) as zf:
-        return {name: zf.read(name) for name in zf.namelist()}
 
 
 class DemoExportTest(unittest.TestCase):
-    def test_demo_zip_is_the_synthetic_export(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fresh = synthetic.write_claude_export(synthetic.make_world(), tmp)
-            self.assertEqual(_members(DEMO), _members(fresh),
-                             "regenerate: python3 -m tests.synthetic --out demo && cp demo/claude-export.zip docs/demo/")
-
-    def test_readme_demo_downloads_this_file(self):
+    def test_readme_demo_downloads_the_release_asset(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = fh.read()
-        self.assertIn("https://github.com/frontegg/agen-scan/raw/main/docs/demo/claude-export.zip", readme)
+        urls = re.findall(r"https://github\.com/frontegg/agen-scan/releases/download/(v[^/\s]+)/claude-export\.zip", readme)
+        self.assertEqual(len(urls), 2, "the macOS/Linux and the Windows demo")
+        self.assertEqual(set(urls), {"v" + agenscan.__version__})
 
 
 if __name__ == "__main__":
