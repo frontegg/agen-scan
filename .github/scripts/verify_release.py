@@ -72,7 +72,7 @@ def release_kind(version):
 def release_problem(version, pin):
     """None when `version` may be released with the model pin `pin`, else why not.
 
-    A final version needs a final pin (the hand-labelled gate). An rc version takes an rc or a final pin."""
+    A final version needs a final pin. An rc version takes an rc or a final pin."""
     kind, pin_kind = release_kind(version), release_kind(pin)
     if kind is None:
         return f"version {version} is not a release version (X.Y.Z or X.Y.ZrcN)"

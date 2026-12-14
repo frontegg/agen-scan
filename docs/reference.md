@@ -29,7 +29,7 @@ local model version with its manifest hash:
 
 ```text
 agen-scan 1.0.0
-agenscan-model 1.0.0 (manifest f27de70fb643)
+agenscan-model 1.0.0 (manifest cb2688230fbf)
 ```
 
 In the image, the command is the entry point: `docker run --rm frontegg/agen-scan:1.0.0 --version`.

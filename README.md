@@ -429,7 +429,7 @@ Python 3.11 or later.
 
 ```sh
 pipx install 'agenscan[model]==1.0.0'
-agen-scan --version       # agen-scan 1.0.0, then agenscan-model 1.0.0 (manifest f27de70fb643)
+agen-scan --version       # agen-scan 1.0.0, then agenscan-model 1.0.0 (manifest cb2688230fbf)
 agen-scan scan --claude-export ./input/export --out ./report
 ```
 
