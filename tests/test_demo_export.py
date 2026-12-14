@@ -16,7 +16,7 @@ class DemoExportTest(unittest.TestCase):
         tags = re.findall(r"https://github\.com/frontegg/agen-scan/releases/download/([^/\s]+)/claude-export\.zip", readme)
         self.assertEqual(len(tags), 2, "the macOS/Linux and the Windows demo")
         self.assertEqual(len(set(tags)), 1, tags)
-        self.assertRegex(tags[0], RELEASE_TAG)
+        self.assertIsNotNone(RELEASE_TAG.fullmatch(tags[0]), tags[0])
         if ".dev" not in agenscan.__version__:   # a release commit pins its own tag; main after it keeps that tag
             self.assertEqual(tags[0], "v" + agenscan.__version__)
 
