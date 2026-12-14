@@ -315,7 +315,7 @@ The image is on Docker Hub (`frontegg/agen-scan`) and on
 | Tag | What it is |
 |---|---|
 | `1.0.0` | This release. Published once and never moved. |
-| `1.0.0-rc1` | The release candidate before it. Published once and never moved. |
+| `<version>-rc<N>` | A release candidate. Published once and never moved. |
 | `latest` | The highest final release. A release candidate does not move it. |
 | `sha-<12 characters>` | An image built from a commit on the main branch, for example `sha-9e717cfc0d86`. Every such image has the local model: `--version` prints an `agenscan-model` line. |
 
