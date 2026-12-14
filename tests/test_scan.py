@@ -856,24 +856,25 @@ class CliTest(Base):
             yield
 
     NOT_INSTALLED = ('local model not installed: 6 categories not scanned, 3 rules only. '
-                     'Install it: see "Local model" in README.md')
+                     'Install it: see "Local model from a clone" in docs/development.md')
 
     def test_default_without_model_exits_2(self):
         # The model is the default: no silent fall back to the rules only.
         for args in ((), ("--model", "on")):
-            with self.subTest(args):
+            with self.subTest(args), mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
                 code, _, err = self.scan(*args)
                 self.assertEqual(code, 2)
-                self.assertIn('error: the local model is not installed. Install it: see "Local model" in README.md. '
+                self.assertIn('error: the local model is not installed. Install it: see "Local model from a clone" in docs/development.md. '
                               'Or use --model off (the rules only: 6 categories not scanned).', err)
                 self.assertTrue(self.no_report())
 
     def test_model_without_numpy_exits_2(self):
-        with self.installed_model(self.model_dir()), mock.patch.dict(sys.modules, {"numpy": None}):
+        with self.installed_model(self.model_dir()), mock.patch.dict(sys.modules, {"numpy": None}), \
+                mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
             code, _, err = self.scan()
         self.assertEqual(code, 2)
         self.assertIn("error: the local model cannot start: numpy: ", err)
-        self.assertIn('Install numpy (see "Local model" in README.md), or use --model off.', err)
+        self.assertIn('Install numpy (see "Local model from a clone" in docs/development.md), or use --model off.', err)
         self.assertTrue(self.no_report())
         with self.installed_model(self.model_dir()), self.broken_numpy():
             code, _, err = self.scan()
@@ -1156,7 +1157,7 @@ class CliTest(Base):
         with mock.patch.object(agenscan, "__version__", "1.0.0.dev0"):
             code, _, err = self.scan()
         self.assertEqual(code, 2, err)
-        self.assertIn('Install it: see "Local model" in README.md', err)
+        self.assertIn('Install it: see "Local model from a clone" in docs/development.md', err)
         self.assertNotIn("pipx", err)
 
     def test_install_hint_uses_core_version(self):
@@ -1175,20 +1176,35 @@ class CliTest(Base):
                       "pipx install --force 'agenscan[model]==1.0.1'", err)
         self.assertIn("(expected agenscan-model 1.0.0), check --model-dir, or use --model off.", err)
 
+    def test_install_hint_rc_version(self):
+        # An rc model pin: pipx alone (uv would need --prerelease allow, which opens every dependency). A final
+        # pin: pipx or uvx, with no pre-release flag.
+        for pin, tail in (("1.0.0rc1", ""), ("1.0.0", " (or uvx --from 'agenscan[model]==1.0.0rc1' agen-scan)")):
+            with self.subTest(pin), mock.patch.object(agenscan, "__version__", "1.0.0rc1"), \
+                    mock.patch.object(classifier, "PINNED_MANIFEST", (pin, "ab" * 32)):
+                code, _, err = self.scan()
+                self.assertEqual(code, 2, err)
+                line = err.split("Install it with: ", 1)[1].splitlines()[0]
+                self.assertTrue(line.startswith("pipx install --force 'agenscan[model]==1.0.0rc1'" + tail), line)
+                self.assertNotIn("prerelease", line)
+                self.assertNotIn("README", line)
+
     def test_wrapper_hint(self):
+        # The wrapper runs only from a clone, which has no model files: always the doc with the copy step and the
+        # venv install, for every version and pin. No editable install alone and no published model.
         os.environ["AGEN_SCAN_WRAPPER"] = "1"
-        code, _, err = self.scan()
-        self.assertEqual(code, 2, err)
-        hint = err.split("Install it with: ", 1)[1].splitlines()[0]
-        self.assertIn("venv", hint)
-        self.assertIn("AGEN_SCAN_PYTHON", hint)
-        self.assertIn("-e packaging/agenscan-model", hint)  # before 1.0.0: the model package of the clone
-        self.assertNotIn("pipx", hint)
-        with mock.patch.object(agenscan, "__version__", "1.0.1"), \
-                mock.patch.object(classifier, "PINNED_MANIFEST", ("1.0.0", "ab" * 32)):
-            code, _, err = self.scan()
-        self.assertIn("agenscan-model==1.0.0", err)
-        self.assertNotIn("pipx", err)
+        for version, pin in (("1.0.0.dev0", "1.0.0rc1"), ("1.0.0rc1", "1.0.0rc1"), ("1.0.1", "1.0.0")):
+            with self.subTest(version), mock.patch.object(agenscan, "__version__", version), \
+                    mock.patch.object(classifier, "PINNED_MANIFEST", (pin, "ab" * 32)):
+                code, _, err = self.scan()
+                self.assertEqual(code, 2, err)
+                self.assertIn('Install it: see "Local model from a clone" in docs/development.md. Or use --model off',
+                              err)
+                self.assertNotIn("agenscan-model==", err)
+                self.assertNotIn("pip install", err)
+                self.assertNotIn("pipx", err)
+
+    def test_wrapper_sets_the_flag(self):
         with open(ROOT / "agen-scan", encoding="utf-8") as fh:
             self.assertIn("export AGEN_SCAN_WRAPPER=1\n", fh.read())
 

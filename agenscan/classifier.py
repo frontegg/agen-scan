@@ -25,8 +25,9 @@ MAX_CHUNKS = 8
 # (version, sha256 of MANIFEST.json) of the one agenscan-model this core release uses.
 # The pin is the model of every image, also a pre-release pin such as the rc1 candidate below: image.yml
 # downloads the wheel from the GitHub release model-v<version>, and the model extra in pyproject.toml must
-# match it. A pre-release pin goes into sha-<commit> images only: a version release, the PyPI stages and the
-# hand-labelled gate need a final pin (verify_release.py). The release PR sets the final pin.
+# match it. A pre-release pin goes into sha-<commit> images and an rc version release (X.Y.ZrcN: its image and
+# PyPI). A final version release and the hand-labelled gate need a final pin (verify_release.py). The release PR
+# of the final version sets the final pin.
 PINNED_MANIFEST = ("1.0.0rc1", "f27de70fb643a629d96e733c3049203efb1adb2871836333fb86bae5a620d165")
 
 # Labels that never fire, whatever the model says (design §4.4). It can only turn labels off.

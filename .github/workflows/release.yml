@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       draft:
-        description: Tag of the draft release that holds the wheels (for example v1.0.0)
+        description: Tag of the draft release that holds the wheels (for example v1.0.0 or v1.0.0rc1)
         required: true
         type: string
       index:

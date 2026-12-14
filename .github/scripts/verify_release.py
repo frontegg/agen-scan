@@ -58,14 +58,45 @@ def _assigns(tree, name):
 
 
 FINAL_VERSION = re.compile(r"\d+(\.\d+)*")  # a release segment only: no a/b/rc, .dev or .post part
+RC_VERSION = re.compile(r"\d+(\.\d+)*rc\d+")  # a release candidate: the release segment and rcN only
+
+
+def release_kind(version):
+    """"final", "rc" or None (dev, a, b, post or any other form: never a version release)."""
+    if FINAL_VERSION.fullmatch(version or ""):
+        return "final"
+    if RC_VERSION.fullmatch(version or ""):
+        return "rc"
+    return None
+
+
+def release_problem(version, pin):
+    """None when `version` may be released with the model pin `pin`, else why not.
+
+    A final version needs a final pin (the hand-labelled gate). An rc version takes an rc or a final pin."""
+    kind, pin_kind = release_kind(version), release_kind(pin)
+    if kind is None:
+        return f"version {version} is not a release version (X.Y.Z or X.Y.ZrcN)"
+    if pin_kind is None:
+        return f"the model pin {pin} is not a release version (X.Y.Z or X.Y.ZrcN)"
+    if kind == "final" and pin_kind != "final":
+        return f"version {version} is final, but the model pin {pin} is a pre-release"
+    return None
+
+
+def docker_tag(version):
+    """The image tag of a release version: 1.0.0 stays 1.0.0, 1.0.0rc1 becomes 1.0.0-rc1."""
+    if release_kind(version) is None:
+        raise ValueError(f"version {version} is not a release version (X.Y.Z or X.Y.ZrcN)")
+    return re.sub(r"rc(\d+)$", r"-rc\1", version)
 
 
 def read_constants(repo: Path) -> dict:
     """{"version", "PINNED_MANIFEST" (None or (version, sha256)), "pin_in_code", "model_version" (or None)}.
 
     The pin is the model of every build, also a pre-release pin ("1.0.0rc1"): the model extra, the model wheel
-    and the image follow it. Only a final __version__ needs a final pin (main() checks it). "pin_in_code" is the
-    same pin, kept for callers that read it."""
+    and the image follow it. A final __version__ needs a final pin; an rc __version__ takes an rc or a final pin
+    (release_problem, checked by main()). "pin_in_code" is the same pin, kept for callers that read it."""
     repo = Path(repo)
     classifier = repo / "agenscan" / "classifier.py"
     model_init = repo / "packaging" / "agenscan-model" / "agenscan_model" / "__init__.py"
@@ -206,6 +237,28 @@ def _check_metadata(whl, meta, expected_name):
     return problems
 
 
+def _long_description(meta):
+    """The long description of METADATA: the body after the blank line that ends the headers, as setuptools
+    writes it and twine uploads it unchanged. A folded Description header is not taken: the upload keeps its
+    continuation prefixes, so PyPI would not show the README as it is."""
+    if meta.get("Description") is not None:
+        return None
+    body = meta.get_payload()
+    return body if isinstance(body, str) and body.strip() else None
+
+
+def _check_readme(meta, repo: Path):
+    """The PyPI page is the wheel's long description: it must be README.md at the release commit."""
+    readme = repo / "README.md"
+    if not readme.is_file():
+        return ["README.md is missing at the release commit"]
+    want = readme.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").rstrip("\n")
+    got = _long_description(meta)
+    if got is None or got.replace("\r\n", "\n").rstrip("\n") != want:
+        return ["the wheel's README differs from README.md at the release commit"]
+    return []
+
+
 def _git_files(repo: Path, subdir: str):
     done = subprocess.run(["git", "ls-files", "-z", subdir], cwd=repo, capture_output=True, check=True)
     return {n for n in done.stdout.decode().split("\0") if n}
@@ -225,6 +278,7 @@ def check_core_wheel(whl, repo, consts) -> list:
     if meta.get("Version") != consts["version"]:
         problems.append(f"core version {meta.get('Version')} != agenscan.__version__ {consts['version']}")
     problems += _check_metadata(whl, meta, "agenscan")
+    problems += _check_readme(meta, repo)
     pinned = consts["PINNED_MANIFEST"]
     expected = set()
     if pinned is not None:
@@ -354,13 +408,20 @@ def main(argv=None) -> int:
         problems.append(f"more than one wheel of a kind in the draft: {[w.name for w in wheels]}")
     version = consts["version"] or ""
     if pinned is not None and not FINAL_VERSION.fullmatch(pinned[0]):
-        # A pre-release pin (rc1, synthetic gate) goes into sha-<commit> images only: never to PyPI.
+        # A pre-release pin (rc1, synthetic gate): sha-<commit> images, and an rc version release (its image and
+        # PyPI). A final version never takes it.
         if FINAL_VERSION.fullmatch(version):
             problems.append(f"version {version} is final, but the model pin {pinned[0]} is a pre-release")
-        if args.stage != "image":  # stop here: nothing of an rc model is fetched or staged for PyPI
+        # stop here for PyPI unless version and pin are both rc: nothing of the model is fetched or staged
+        if args.stage != "image" and not (release_kind(version) == "rc" and release_kind(pinned[0]) == "rc"):
             print(f"verify failed:\n  - stage={args.stage}: the model pin {pinned[0]} is a pre-release; "
-                  "only the image stage takes it", file=sys.stderr)
+                  "only the image stage and an rc version (X.Y.ZrcN) take it", file=sys.stderr)
             return 1
+    if args.stage != "image":  # PyPI takes a release version only, with the pin rule of release_problem
+        if release_kind(version) is None:
+            problems.append(f"version {version} is not a release version (X.Y.Z or X.Y.ZrcN)")
+        elif pinned is not None and release_problem(version, pinned[0]):
+            problems.append(release_problem(version, pinned[0]))
     if pinned is None:
         print("variant: core only")
         if args.stage == "model":
@@ -373,7 +434,9 @@ def main(argv=None) -> int:
         problems += [f"{whl.name}: {p}" for p in check_core_wheel(whl, args.repo, consts)]
     checked_model = None
     if pinned is not None:
-        if model:
+        # A core upload needs its model on that index first, also when the draft holds the model wheel: the
+        # model stage publishes it, and the core stage never does.
+        if model and args.stage != "core":
             checked_model = model[0]
         elif args.stage in ("model", "image"):
             problems.append(f"stage={args.stage}, but the draft has no model wheel")

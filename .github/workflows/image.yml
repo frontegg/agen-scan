@@ -4,12 +4,15 @@ name: image
 # - A pull request builds it (linux/amd64 + linux/arm64) and scans the fixture export with --network none.
 #   It pushes nothing and uses no secret.
 # - A push to main publishes sha-<commit> to docker.io/frontegg/agen-scan and ghcr.io/frontegg/agen-scan.
-# - When __version__ is a new final version (no git tag v<version> yet), that push also publishes
-#   <version> and latest, once, after approval in the ghcr environment. The git tag v<version>, made before the
-#   push, claims the version: a later push, or one that waited at the same time, publishes sha-<commit> only.
+# - When the push changes __version__ to a new release version (no git tag v<version> yet; image_plan.py compares
+#   the version at github.event.before), that push also publishes the image tag
+#   of the version, once, after approval in the ghcr environment: a final version X.Y.Z as X.Y.Z (and latest, when it
+#   is the highest final version), a release candidate X.Y.ZrcN as X.Y.Z-rcN (never latest). The git tag
+#   v<version>, made before the push, claims the version: a later push, or one that waited at the same time,
+#   publishes sha-<commit> only.
 # Every image has the local model (the scan default). The weights are not in git: the model wheel comes from the
 # GitHub release model-v<pin version>, also a pre-release pin, and must match PINNED_MANIFEST (verify_release.py).
-# A version release needs a final pin. The core wheel is built here from the commit.
+# A final version needs a final pin; an rc version takes an rc or a final pin. The core wheel is built here.
 
 on:
   pull_request:
@@ -26,6 +29,7 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
       # fetch-depth 0 brings the tags: a released version has its tag v<version>.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -35,9 +39,12 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
+      # BEFORE: the commit main was on before this push. Only the push that changed __version__ is a release.
       - name: Plan
         id: plan
-        run: python .github/scripts/image_plan.py --repo . | tee -a "$GITHUB_OUTPUT"
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python .github/scripts/image_plan.py --repo . --before "$BEFORE" | tee -a "$GITHUB_OUTPUT"
       - name: Get the pinned model wheel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,7 +132,7 @@ jobs:
           echo "extra=model" >> "$GITHUB_OUTPUT"
       # The git tag v<version> is the claim on a version. Creating a ref is atomic: of two runs only one gets it.
       # The build job planned release=true when there was no tag; a push that landed while a release waited
-      # for approval planned the same. Here, at run time, only the claimant publishes <version> and latest.
+      # for approval planned the same. Here, at run time, only the claimant publishes the version tag (and latest).
       - name: Claim the version (git tag v<version>)
         id: claim
         if: needs.build.outputs.release == 'true'
@@ -133,29 +140,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*(rc[0-9]+)?$' || { echo "bad version: $VERSION" >&2; exit 1; }
           if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null; then
             # The tag exists (or the call failed: then this read fails too and the run stops).
             owner=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
             if [ "$owner" != "$GITHUB_SHA" ]; then
-              echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only. If that commit has no $VERSION image (its push failed), re-run its workflow, or bump __version__."
+              echo "::notice::v$VERSION is on $owner. This push publishes sha-${GITHUB_SHA:0:12} only. If that commit has no image of $VERSION (its push failed), re-run its workflow, or bump __version__."
               echo "release=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             # the tag is on this commit: a re-run of the run that made it
           fi
           echo "release=true" >> "$GITHUB_OUTPUT"
-          # latest only for the highest version tag: an older release (or its re-run) never moves latest back.
+          # A release candidate never gets latest, and the list below has no rc tag: there may be no final tag yet.
+          case "$VERSION" in *rc*) echo "latest=false" >> "$GITHUB_OUTPUT"; exit 0;; esac
+          # latest only for the highest final version tag: an older release (or its re-run) never moves latest back.
           set -o pipefail   # a failed tag-list read must stop the run, not drop latest
           top=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
                 | sed 's#^refs/tags/v##' | { grep -E '^[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -n 1)
-          [ -n "$top" ] || { echo "cannot read the version tags" >&2; exit 1; }   # v$VERSION exists, so never empty
+          [ -n "$top" ] || { echo "cannot read the version tags" >&2; exit 1; }   # final v$VERSION exists: never empty
           if [ "$top" = "$VERSION" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
       - name: Choose the tags
         id: tags
         env:
           SHA: ${{ github.sha }}
           VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
           RELEASE: ${{ steps.claim.outputs.release }}
           LATEST: ${{ steps.claim.outputs.latest }}
         run: |
@@ -163,9 +173,14 @@ jobs:
           ghcr="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           suffixes="sha-${SHA:0:12}"
           if [ "$RELEASE" = true ]; then
-            printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || { echo "bad version: $VERSION" >&2; exit 1; }
-            suffixes="$suffixes $VERSION"
-            if [ "$LATEST" = true ]; then suffixes="$suffixes latest"; fi
+            # The image tag of the version: X.Y.Z, or X.Y.Z-rcN for X.Y.ZrcN (image_plan.py).
+            printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*(rc[0-9]+)?$' || { echo "bad version: $VERSION" >&2; exit 1; }
+            [ "$TAG" = "$(printf '%s' "$VERSION" | sed 's/rc/-rc/')" ] || { echo "bad tag $TAG for $VERSION" >&2; exit 1; }
+            suffixes="$suffixes $TAG"
+            if [ "$LATEST" = true ]; then
+              case "$TAG" in *-rc*) echo "a release candidate never gets latest: $TAG" >&2; exit 1;; esac
+              suffixes="$suffixes latest"
+            fi
           fi
           tags=""
           for image in "$dockerhub" "$ghcr"; do
@@ -191,33 +206,34 @@ jobs:
         id: published
         if: steps.claim.outputs.release == 'true'
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
           DOCKERHUB: ${{ steps.tags.outputs.dockerhub }}
           GHCR: ${{ steps.tags.outputs.ghcr }}
           SHA: ${{ github.sha }}
         run: |
+          printf '%s' "$TAG" | grep -Eq '^[0-9]+(\.[0-9]+)*(-rc[0-9]+)?$' || { echo "bad image tag: $TAG" >&2; exit 1; }
           # Only a clear "not found" means new. Any other error (network, login, rate limit) stops the run.
           # Each image records the commit it was built from (index annotation org.opencontainers.image.revision).
-          # A <version> that is there is reused only when it is this commit's: a re-run after a push or an
+          # A version tag that is there is reused only when it is this commit's: a re-run after a push or an
           # attestation failed. Another commit's image (its tag was deleted) always stops the run, on every retry.
           found="" source=""
           for image in "$DOCKERHUB" "$GHCR"; do
-            if out=$(docker buildx imagetools inspect "$image:$VERSION" --raw 2>&1); then
+            if out=$(docker buildx imagetools inspect "$image:$TAG" --raw 2>&1); then
               rev=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("annotations",{}).get("org.opencontainers.image.revision",""))')
               if [ "$rev" != "$SHA" ]; then
-                echo "$image:$VERSION is from ${rev:-an unknown commit}, not $SHA. Bump __version__." >&2
+                echo "$image:$TAG is from ${rev:-an unknown commit}, not $SHA. Bump __version__." >&2
                 exit 1
               fi
               # A failed digest read stops the run (no pipe: its exit code is the command's own).
-              digest=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest.Digest}}') \
-                || { echo "cannot read the digest of $image:$VERSION: $digest" >&2; exit 1; }
+              digest=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}') \
+                || { echo "cannot read the digest of $image:$TAG: $digest" >&2; exit 1; }
               digest=${digest//\"/}
               printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]+$' \
-                || { echo "bad digest for $image:$VERSION: $digest" >&2; exit 1; }
+                || { echo "bad digest for $image:$TAG: $digest" >&2; exit 1; }
               found="$found $digest"
               source="${source:-$image}"
             elif ! printf '%s' "$out" | grep -Eiq 'not found|manifest unknown'; then
-              echo "cannot check $image:$VERSION: $out" >&2
+              echo "cannot check $image:$TAG: $out" >&2
               exit 1
             fi
           done
@@ -227,16 +243,16 @@ jobs:
           elif [ $# -eq 1 ] || [ "$1" = "$2" ]; then
             # This commit's image. In one registry only: the push stopped between the registries; the next step
             # copies that digest to the other one.
-            echo "$VERSION is pushed already ($source): complete the tags and attest $1 again" >&2
+            echo "$TAG is pushed already ($source): complete the tags and attest $1 again" >&2
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "digest=$1" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
-            echo "$VERSION has two digests ($found). Fix it by hand." >&2
+            echo "$TAG has two digests ($found). Fix it by hand." >&2
             exit 1
           fi
       # A re-run after a push that stopped half way: every tag of this run must point at the pushed digest.
-      # imagetools create only adds or moves tags; <version> already has this digest, so it is never changed.
+      # imagetools create only adds or moves tags; the version tag already has this digest, so it is never changed.
       - name: Complete the tags of the pushed digest
         if: steps.published.outputs.done == 'true'
         env:

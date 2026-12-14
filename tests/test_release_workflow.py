@@ -63,10 +63,10 @@ def git(repo, *args):
 class Fixture:
     """A temp git repo at 'sha' plus builders for matching wheels."""
 
-    def __init__(self, tmp, with_model=True, model_version="1.0.0", gate_set="hand-labelled"):
+    def __init__(self, tmp, with_model=True, model_version="1.0.0", gate_set="hand-labelled", version="1.0.0"):
         self.tmp = Path(tmp)
         self.repo = self.tmp / "repo"
-        self.version = "1.0.0"
+        self.version = version
         self.model_version = model_version
         self.with_model = with_model
         self.core_sources = {
@@ -81,9 +81,11 @@ class Fixture:
         self.manifest = json.dumps(
             {"files": {n: sha256(d) for n, d in self.model_payload.items()}}).encode()
         self.model_card = b"# card\n"
+        self.readme = b"# AgenScan\n\nThe README at the release commit.\n"
         self.repo.mkdir(parents=True)
         git(self.repo, "init", "-q")
         sources = dict(self.core_sources)
+        sources["README.md"] = self.readme
         if with_model:
             sources["agenscan/classifier.py"] = (
                 f'PINNED_MANIFEST = ("{self.model_version}", "{sha256(self.manifest)}")\n').encode()
@@ -106,7 +108,7 @@ class Fixture:
                     if self.consts["PINNED_MANIFEST"] else "")
         files.update({
             f"{d}/METADATA": (f"Metadata-Version: 2.4\nName: agenscan\nVersion: {self.version}\n"
-                              + requires).encode(),
+                              + requires + "Description-Content-Type: text/markdown\n\n").encode() + self.readme,
             f"{d}/WHEEL": b"Wheel-Version: 1.0\n",
             f"{d}/top_level.txt": b"agenscan\n",
             f"{d}/entry_points.txt": ENTRY_POINTS,
@@ -115,8 +117,8 @@ class Fixture:
         files.update(change)
         return {k: v for k, v in files.items() if v is not None}
 
-    def core_wheel(self, name="agenscan-1.0.0-py3-none-any.whl", record=None, **change):
-        path = self.tmp / name
+    def core_wheel(self, name=None, record=None, **change):
+        path = self.tmp / (name or f"agenscan-{self.version}-py3-none-any.whl")
         write_wheel(path, self.core_files(**change), record)
         return path
 
@@ -135,8 +137,8 @@ class Fixture:
         files.update(change)
         return {k: v for k, v in files.items() if v is not None}
 
-    def model_wheel(self, name="agenscan_model-1.0.0-py3-none-any.whl", record=None, **change):
-        path = self.tmp / name
+    def model_wheel(self, name=None, record=None, **change):
+        path = self.tmp / (name or f"agenscan_model-{self.model_version}-py3-none-any.whl")
         write_wheel(path, self.model_files(**change), record)
         return path
 
@@ -466,36 +468,63 @@ class WheelCheckTests(unittest.TestCase):
         self.assertTrue(any("__main__.py" in p for p in changed), changed)
 
     def test_core_version_and_extra_pin(self):
+        # Each bad METADATA keeps the valid README body: the check must fail on the pin or version, not the README.
         fx = self.full
         d = "agenscan-1.0.0.dist-info/METADATA"
         head = b"Name: agenscan\nVersion: 1.0.0\n"
         np = b'Requires-Dist: numpy<3,>=1.26; extra == "model"\n'
         pin = b'Requires-Dist: agenscan-model==1.0.0; extra == "model"\n'
-        self.assertEqual(self.check_core(fx, fx.core_wheel(**{d: head + pin + np})), [])  # order is free
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin.replace(b"1.0.0", b"9.9.9")})))
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np})))
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + pin})))
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np.replace(b"<3", b"<4") + pin})))
-        extra = b'Requires-Dist: requests; extra == "model"\n'
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin + extra})))
-        wrong_version = b"Name: agenscan\nVersion: 1.0.1\n" + np + pin
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: wrong_version})))
-        fx = self.core_only
-        self.assertTrue(self.check_core(fx, fx.core_wheel(**{d: head + np + pin})))
+        readme = b"\n" + fx.readme
+
+        def problems(fixture, headers):
+            got = self.check_core(fixture, fixture.core_wheel(**{d: headers + readme}))
+            self.assertNotIn("the wheel's README differs from README.md at the release commit", got)
+            return got
+        self.assertEqual(problems(fx, head + pin + np), [])  # order is free
+        for bad in (head + np + pin.replace(b"1.0.0", b"9.9.9"), head + np, head + pin,
+                    head + np.replace(b"<3", b"<4") + pin,
+                    head + np + pin + b'Requires-Dist: requests; extra == "model"\n'):
+            with self.subTest(bad):
+                got = problems(fx, bad)
+                self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)
+        got = problems(fx, b"Name: agenscan\nVersion: 1.0.1\n" + np + pin)
+        self.assertIn("core version 1.0.1 != agenscan.__version__ 1.0.0", got)
+        got = problems(self.core_only, head + np + pin)
+        self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)
 
     def test_injected_dependency_is_a_problem(self):
         fx = self.full
         d = "agenscan-1.0.0.dist-info/METADATA"
-        base = fx.core_files()[d]
-        problems = self.check_core(fx, fx.core_wheel(**{d: base + b"Requires-Dist: requests\n"}))
+        def inject(meta, line=b"Requires-Dist: requests\n"):  # a header: before the blank line that ends them
+            return meta.replace(b"\n\n", b"\n" + line + b"\n", 1)
+        problems = self.check_core(fx, fx.core_wheel(**{d: inject(fx.core_files()[d])}))
         self.assertTrue(any("requests" in p for p in problems), problems)
         core = self.core_only
-        problems = self.check_core(core, core.core_wheel(**{d: core.core_files()[d] + b"Requires-Dist: requests\n"}))
+        problems = self.check_core(core, core.core_wheel(**{d: inject(core.core_files()[d])}))
         self.assertTrue(any("requests" in p for p in problems), problems)
         md = "agenscan_model-1.0.0.dist-info/METADATA"
         base = fx.model_files()[md]
         for line in (b"Requires-Dist: requests\n", b'Requires-Dist: numpy; extra == "x"\n'):
             self.assertTrue(self.check_model(fx, fx.model_wheel(**{md: base + line})))
+
+    def test_core_long_description_is_the_readme(self):
+        fx = self.full
+        d = "agenscan-1.0.0.dist-info/METADATA"
+        self.assertEqual(self.check_core(fx, fx.core_wheel()), [])               # body form, as setuptools writes
+        meta = fx.core_files()[d]
+        headers = meta.split(b"\n\n", 1)[0] + b"\n"
+        problem = "the wheel's README differs from README.md at the release commit"
+        # A folded Description header: twine uploads it with its continuation prefixes, so PyPI shows another text.
+        for prefix in (b"\n        ", b"\n       |"):
+            folded = b"Description: " + fx.readme.rstrip(b"\n").replace(b"\n", prefix) + b"\n"
+            with self.subTest(prefix):
+                self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers + folded})))
+                self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers + folded + b"\n" + fx.readme})))
+        stale = headers + b"\n" + b"# AgenScan\n\nThe old README.\n"
+        self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: stale})))
+        self.assertIn(problem, self.check_core(fx, fx.core_wheel(**{d: headers})))   # no description at all
+        (fx.repo / "README.md").write_bytes(fx.readme + b"A line added at the release commit.\n")
+        self.assertIn(problem, self.check_core(fx, fx.core_wheel()))           # README changed, wheel did not
 
     def test_name_and_filename_must_match_metadata(self):
         fx = self.full
@@ -641,18 +670,85 @@ class MainTests(unittest.TestCase):
         final = Fixture(self.tmp / "finsyn", gate_set="synthetic")
         self.assertIn('gate.json gate_set must be "hand-labelled", got \'synthetic\'',
                       self.mod.check_model_wheel(final.model_wheel(), final.repo, final.consts))
-        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
-        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))  # no extra
+        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n\n" + fx.readme   # the README is valid
+        got = self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts)
+        self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)  # no extra
 
-    def test_rc_pin_is_for_the_image_stage_only(self):
-        fx = Fixture(self.tmp / "rcpypi", model_version="1.0.0rc1", gate_set="synthetic")
-        rc = fx.model_wheel("agenscan_model-1.0.0rc1-py3-none-any.whl")
-        self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
-        for stage, wheels in (("model", [rc]), ("core", [fx.core_wheel()])):
-            with self.subTest(stage), contextlib.redirect_stderr(io.StringIO()) as err:
-                code, _ = self.run_main(fx, wheels, stage)
-            self.assertNotEqual(code, 0)
-            self.assertIn(f"stage={stage}: the model pin 1.0.0rc1 is a pre-release", err.getvalue())
+    def test_rc_pin_goes_to_pypi_only_with_an_rc_version(self):
+        # a final or a dev version with an rc pin: image stage only (sha-<commit> images)
+        for version in ("1.0.0", "1.0.0.dev0"):
+            fx = Fixture(self.tmp / f"rcpypi-{version}", model_version="1.0.0rc1", gate_set="synthetic",
+                         version=version)
+            rc = fx.model_wheel()
+            self.mod.download_model_wheel = lambda *a: self.fail("downloaded agenscan-model for an rc pin")
+            for stage, wheels in (("model", [rc]), ("core", [fx.core_wheel()])):
+                with self.subTest(version=version, stage=stage), contextlib.redirect_stderr(io.StringIO()) as err:
+                    code, _ = self.run_main(fx, wheels, stage)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"stage={stage}: the model pin 1.0.0rc1 is a pre-release", err.getvalue())
+
+    def test_rc_version_with_rc_pin_goes_to_pypi(self):
+        fx = Fixture(self.tmp / "rcrc", model_version="1.0.0rc1", gate_set="synthetic", version="1.0.0rc1")
+        code, out = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "model")
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan_model-1.0.0rc1-py3-none-any.whl"])
+        calls = []
+
+        def fake_download(version, dest, index):
+            calls.append(version)
+            return fx.model_wheel()
+        self.mod.download_model_wheel = fake_download
+        code, out = self.run_main(fx, [fx.core_wheel()], "core")
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["1.0.0rc1"])                     # the published rc model is checked
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan-1.0.0rc1-py3-none-any.whl"])
+        self.assertEqual((out / "VERSION").read_text(), "1.0.0rc1\n")
+        code, _ = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "image", ["--index", "ghcr"])
+        self.assertEqual(code, 0)
+
+    def test_core_needs_its_model_on_the_index_also_with_both_wheels_in_the_draft(self):
+        fx = Fixture(self.tmp / "both", model_version="1.0.0rc1", gate_set="synthetic", version="1.0.0rc1")
+
+        def not_published(version, dest, index):
+            raise RuntimeError("not on the index")
+        self.mod.download_model_wheel = not_published
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_main(fx, [fx.core_wheel(), fx.model_wheel()], "core")
+        self.assertNotEqual(code, 0)
+        self.assertIn("cannot fetch the published agenscan-model==1.0.0rc1", err.getvalue())
+
+    def test_rc_version_with_final_pin_goes_to_pypi(self):
+        fx = Fixture(self.tmp / "rcfin", version="1.0.0rc1")
+        self.mod.download_model_wheel = lambda v, d, i: fx.model_wheel()
+        code, out = self.run_main(fx, [fx.core_wheel()], "core")
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in (out / "dist").iterdir()], ["agenscan-1.0.0rc1-py3-none-any.whl"])
+
+    def test_pypi_takes_only_final_and_rc_versions(self):
+        cases = [("1.0.0.dev0", "1.0.0"), ("1.0.0a1", "1.0.0"), ("1.0.0b1", "1.0.0"), ("1.0.0.post1", "1.0.0"),
+                 ("1.0.0rc1", "1.0.0b1"), ("1.0.0rc1", "1.0.0.dev0")]
+        for version, pin in cases:
+            fx = Fixture(self.tmp / f"pypi-{version}-{pin}", model_version=pin, gate_set="synthetic", version=version)
+            self.mod.download_model_wheel = lambda v, d, i, fx=fx: fx.model_wheel()
+            for stage, wheels in (("model", [fx.model_wheel()]), ("core", [fx.core_wheel()])):
+                with self.subTest(version=version, pin=pin, stage=stage), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertNotEqual(self.run_main(fx, wheels, stage)[0], 0)
+        core_only = Fixture(self.tmp / "pypi-dev-core", with_model=False, version="1.0.0.dev0")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(self.run_main(core_only, [core_only.core_wheel()], "core")[0], 0)
+        self.assertIn("version 1.0.0.dev0 is not a release version", err.getvalue())
+
+    def test_release_problem(self):
+        ok = [("1.0.0", "1.0.0"), ("1.0.1", "1.0.0"), ("1.0.0rc1", "1.0.0rc1"), ("1.0.0rc1", "1.0.0"),
+              ("1.0.0rc2", "1.0.0rc1")]
+        bad = [("1.0.0", "1.0.0rc1"), ("1.0.0.dev0", "1.0.0"), ("1.0.0.dev0", "1.0.0rc1"), ("1.0.0a1", "1.0.0"),
+               ("1.0.0b1", "1.0.0"), ("1.0.0.post1", "1.0.0"), ("1.0.0rc1", "1.0.0a1"), ("1.0.0rc1", "1.0.0.dev0"),
+               ("1.0.0-rc1", "1.0.0"), ("1.0.0rc1.dev0", "1.0.0"), ("", "1.0.0")]
+        for version, pin in ok:
+            self.assertIsNone(self.mod.release_problem(version, pin), (version, pin))
+        for version, pin in bad:
+            self.assertIsNotNone(self.mod.release_problem(version, pin), (version, pin))
 
     def test_final_version_needs_a_final_pin(self):
         fx = Fixture(self.tmp / "rcfinal", model_version="1.0.0rc1")   # version 1.0.0, pin 1.0.0rc1
@@ -666,8 +762,9 @@ class MainTests(unittest.TestCase):
         fx = Fixture(self.tmp / "final")
         self.assertEqual(fx.consts["PINNED_MANIFEST"][0], "1.0.0")
         d = "agenscan-1.0.0.dist-info/METADATA"
-        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n"
-        self.assertTrue(self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts))
+        bare = b"Metadata-Version: 2.4\nName: agenscan\nVersion: 1.0.0\n\n" + fx.readme   # the README is valid
+        got = self.mod.check_core_wheel(fx.core_wheel(**{d: bare}), fx.repo, fx.consts)
+        self.assertTrue(any(p.startswith("model extra must be exactly") for p in got), got)
         code, _ = self.run_main(fx, [fx.core_wheel()], "model")
         self.assertNotEqual(code, 0)                               # stage model needs the model wheel
 

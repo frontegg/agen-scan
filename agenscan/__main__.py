@@ -278,20 +278,25 @@ def _report_folder_error(out: str) -> str | None:
     return None
 
 
+# The clone install: copy the model files into packaging/agenscan-model, then a venv with numpy and that package.
+CLONE_MODEL_DOC = 'see "Local model from a clone" in docs/development.md'
+
+
 def _install_hint() -> str | None:
     """How to install the local model (design §4.7). One rule, first match wins."""
     if classifier.PINNED_MANIFEST is None:
         return None
     version = agenscan.__version__
-    if os.environ.get("AGEN_SCAN_WRAPPER") == "1":
-        package = ("-e packaging/agenscan-model" if ".dev" in version
-                   else f"'agenscan-model=={classifier.PINNED_MANIFEST[0]}'")
-        return ("a venv outside the clone: python3 -m venv ~/.venvs/agenscan && "
-                f"~/.venvs/agenscan/bin/pip install numpy {package}, then run "
-                'AGEN_SCAN_PYTHON=~/.venvs/agenscan/bin/python ./agen-scan (see "Local model" in README.md)')
-    if ".dev" in version:
-        return 'see "Local model" in README.md'
+    # The wrapper runs only from a clone, and a clone has no model files: point to the steps that copy them in.
+    # A dev version is a clone too. No file is read and no published model is named.
+    if os.environ.get("AGEN_SCAN_WRAPPER") == "1" or ".dev" in version:
+        return CLONE_MODEL_DOC
     spec = f"'agenscan[model]=={version}'"
+    # pip takes exact pre-release pins, also a transitive one (a release candidate pins an rc model). uv takes a
+    # transitive pre-release only with --prerelease allow, which opens every dependency to pre-releases: with an
+    # rc model pin, give the pipx command alone.
+    if not re.fullmatch(r"\d+(\.\d+)*", classifier.PINNED_MANIFEST[0]):
+        return f"pipx install --force {spec}"
     return f"pipx install --force {spec} (or uvx --from {spec} agen-scan)"
 
 

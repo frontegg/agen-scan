@@ -77,6 +77,13 @@ class WorkflowTests(unittest.TestCase):
         # The git tag claim keeps two releases apart.
         self.assertNotIn("concurrency:", WORKFLOW.read_text())
 
+    def test_plan_gets_the_commit_before_the_push(self):
+        # Only the push that changed __version__ is a release: the plan compares with github.event.before.
+        build = steps(jobs()["build"])
+        plan = build[one(build, "name: Plan")]
+        self.assertIn("BEFORE: ${{ github.event.before }}", plan)
+        self.assertIn('image_plan.py --repo . --before "$BEFORE"', plan)
+
     def test_actions_pinned_by_sha(self):
         for name, block in jobs().items():
             for ref, comment in re.findall(r"(?m)^\s+(?:- )?uses: (\S+)(.*)$", block):
@@ -147,7 +154,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(guard, alias)
         self.assertLess(alias, build)
 
-    def run_tags(self, release, version="1.0.0", latest="true"):
+    def run_tags(self, release, version="1.0.0", latest="true", tag=None):
         st = steps(jobs()["publish"])
         step = st[one(st, "id: tags")]
         script = run_script(step)
@@ -155,6 +162,7 @@ class WorkflowTests(unittest.TestCase):
             out = Path(tmp) / "out"
             out.write_text("")
             env = {"PATH": "/usr/bin:/bin", "SHA": SHA, "VERSION": version, "RELEASE": release, "LATEST": latest,
+                   "TAG": version if tag is None else tag,
                    "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "Frontegg/agen-scan"}
             subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
             return dict(l.split("=", 1) for l in out.read_text().splitlines())
@@ -174,8 +182,8 @@ class WorkflowTests(unittest.TestCase):
             code = subprocess.run(["bash", "-e", "-c", script], env=full, capture_output=True).returncode
             return code, dict(l.split("=", 1) for l in out.read_text().splitlines())
 
-    def run_guard(self, hub, ghcr):
-        """hub/ghcr: None (not found), "error", or (revision, digest) of the <version> image in that registry."""
+    def run_guard(self, hub, ghcr, tag="1.0.0"):
+        """hub/ghcr: None (not found), "error", or (revision, digest) of the <tag> image in that registry."""
         def branch(state):
             if state is None:
                 return 'echo "ERROR: not found" >&2; exit 1'
@@ -188,9 +196,11 @@ class WorkflowTests(unittest.TestCase):
             rev, digest = state
             raw = '{"annotations":{"org.opencontainers.image.revision":"%s"}}' % rev
             return f"if [ \"$5\" = --raw ]; then echo '{raw}'; else echo '\"{digest}\"'; fi; exit 0"
-        fake = f'case "$4" in docker.io*) {branch(hub)};; *) {branch(ghcr)};; esac\n'
+        # any other image reference than <image>:<tag> is an error that stops the run
+        fake = (f'case "$4" in *:{tag}) ;; *) echo "ERROR: unexpected $4" >&2; exit 1;; esac\n'
+                f'case "$4" in docker.io*) {branch(hub)};; *) {branch(ghcr)};; esac\n')
         return self.run_step("never overwrite", {"docker": fake},
-                             {"VERSION": "1.0.0", "SHA": SHA, "DOCKERHUB": "docker.io/frontegg/agen-scan",
+                             {"TAG": tag, "SHA": SHA, "DOCKERHUB": "docker.io/frontegg/agen-scan",
                               "GHCR": "ghcr.io/frontegg/agen-scan"})
 
     def test_publish_once_guard(self):
@@ -211,6 +221,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotEqual(self.run_guard(None, other)[0], 0)
         self.assertNotEqual(self.run_guard(("", "sha256:aa"), None)[0], 0)                      # no revision
 
+    def test_publish_once_guard_reads_the_rc_image_tag(self):
+        # an rc version is checked under its image tag 1.0.0-rc1, never 1.0.0rc1 (always "not found")
+        self.assertEqual(self.run_guard(None, None, tag="1.0.0-rc1"), (0, {"done": "false"}))
+        mine = (SHA, "sha256:aa")
+        self.assertEqual(self.run_guard(mine, mine, tag="1.0.0-rc1")[1]["done"], "true")
+        self.assertNotEqual(self.run_guard(("d" * 40, "sha256:aa"), None, tag="1.0.0-rc1")[0], 0)
+        for bad in ("1.0.0rc1", "", "1.0.0-rc1;x", "latest"):
+            with self.subTest(bad):
+                self.assertNotEqual(self.run_guard(None, None, tag=bad)[0], 0)
+
     def test_complete_the_tags(self):
         with tempfile.TemporaryDirectory() as log_dir:
             log = Path(log_dir) / "calls"
@@ -230,13 +250,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertNotIn("latest", out)
 
-    def run_claim(self, create_exit, owner, tags=("v0.9.0", "v1.0.0")):
+    def run_claim(self, create_exit, owner, tags=("v0.9.0", "v1.0.0"), version="1.0.0"):
         refs = "\\n".join(f"refs/tags/{t}" for t in tags)
         gh = (f'if [ "$2" = "repos/Frontegg/agen-scan/git/refs" ]; then exit {create_exit}; fi\n'
               f'case "$2" in *matching-refs*) printf "{refs}\\n"; exit 0;; esac\n'
               f'echo {owner}\n')
         return self.run_step("Claim the version", {"gh": gh},
-                             {"VERSION": "1.0.0", "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": "Frontegg/agen-scan"})
+                             {"VERSION": version, "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": "Frontegg/agen-scan"})
 
     def test_claim(self):
         yes = {"release": "true", "latest": "true"}
@@ -245,6 +265,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.run_claim(1, "d" * 40), (0, {"release": "false"}))  # another commit has it
         newer = ("v1.0.0", "v1.0.10", "v1.0.9")
         self.assertEqual(self.run_claim(1, SHA, newer), (0, {"release": "true", "latest": "false"}))
+        # rc tags are not versions for latest: a final version above an rc of a higher version is still latest
+        self.assertEqual(self.run_claim(0, "x", ("v1.0.0", "v1.0.1rc1", "v1.1.0rc2")), (0, yes))
+
+    def test_claim_rc(self):
+        no_latest = (0, {"release": "true", "latest": "false"})
+        rc = {"version": "1.0.0rc1"}
+        self.assertEqual(self.run_claim(0, "x", ("v1.0.0rc1",), **rc), no_latest)          # no final tag yet
+        self.assertEqual(self.run_claim(0, "x", ("v0.9.0", "v1.0.0rc1"), **rc), no_latest)  # above every final
+        self.assertEqual(self.run_claim(1, SHA, ("v1.0.0rc1",), **rc), no_latest)          # re-run of the claimant
+        self.assertEqual(self.run_claim(1, "d" * 40, ("v1.0.0rc1",), **rc), (0, {"release": "false"}))
+        # an rc never reads the tag list: a failed read cannot stop it, and it never gets latest
+        gh = ('if [ "$2" = "repos/Frontegg/agen-scan/git/refs" ]; then exit 0; fi\n'
+              'case "$2" in *matching-refs*) exit 1;; esac\n')
+        self.assertEqual(self.run_step("Claim the version", {"gh": gh}, {"VERSION": "1.0.0rc1", "GITHUB_SHA": SHA,
+                                       "GITHUB_REPOSITORY": "Frontegg/agen-scan"}), no_latest)
+        for bad in ("1.0.0.dev0", "1.0.0a1", "1.0.0b1", "1.0.0.post1", "1.0.0-rc1", "1.0.0rc", "1.0.0rc1;x"):
+            with self.subTest(bad):
+                self.assertNotEqual(self.run_claim(0, "x", version=bad)[0], 0)
 
     def test_tags(self):
         sha = f"sha-{SHA[:12]}"
@@ -260,6 +298,29 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_tags("true", version="1.0.0;x")
         self.assertNotIn(":latest", self.run_tags("true", latest="false")["tags"])  # an older version
+
+    def test_image_tag_wiring(self):
+        # the plan's image tag reaches the tags step and the publish-once guard (the shell tests inject TAG)
+        self.assertRegex(jobs()["build"], r"(?m)^      tag: \$\{\{ steps\.plan\.outputs\.tag \}\}$")
+        st = steps(jobs()["publish"])
+        for needle in ("id: tags", "never overwrite"):
+            self.assertIn("TAG: ${{ needs.build.outputs.tag }}", st[one(st, needle)])
+        self.assertNotIn("$VERSION", run_script(st[one(st, "never overwrite")]))
+
+    def test_rc_tags(self):
+        sha = f"sha-{SHA[:12]}"
+        got = self.run_tags("true", version="1.0.0rc1", latest="false", tag="1.0.0-rc1")
+        self.assertEqual(got["tags"].split(","), [
+            f"docker.io/frontegg/agen-scan:{sha}", "docker.io/frontegg/agen-scan:1.0.0-rc1",
+            f"ghcr.io/frontegg/agen-scan:{sha}", "ghcr.io/frontegg/agen-scan:1.0.0-rc1"])
+        for kw in ({"latest": "true", "tag": "1.0.0-rc1"},     # an rc never gets latest, whatever the claim says
+                   {"latest": "false", "tag": "1.0.0rc1"},     # the image tag is 1.0.0-rc1
+                   {"latest": "false", "tag": "1.0.0"},        # never the final tag for an rc
+                   {"latest": "false", "tag": ""}):
+            with self.subTest(kw), self.assertRaises(subprocess.CalledProcessError):
+                self.run_tags("true", version="1.0.0rc1", **kw)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_tags("true", version="1.0.0", tag="1.0.0-rc1")
 
 
 def git(repo, *args):
@@ -285,23 +346,157 @@ class PlanTests(unittest.TestCase):
             git(repo, "tag", tag)
         return repo
 
-    def plan(self, repo):
+    def plan(self, repo, *extra):
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            self.assertEqual(load_plan().main(["--repo", str(repo)]), 0)
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(load_plan().main(["--repo", str(repo), *extra]), 0)
         return dict(l.split("=", 1) for l in buf.getvalue().splitlines())
+
+    def commit(self, repo, version=None, name="later.txt"):
+        if version:
+            (repo / "agenscan" / "__init__.py").write_text(f'__version__ = "{version}"\n')
+        else:
+            (repo / name).write_text(name)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", name)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def history(self):
+        """main on 1.0.0.dev0 (base), the release merge sets 1.0.0rc1 (bump), then another push (later)."""
+        repo = self.make("1.0.0.dev0", ("1.0.0rc1", "a" * 64))
+        base = self.commit(repo, name="base.txt")
+        bump = self.commit(repo, "1.0.0rc1")
+        later = self.commit(repo, name="later.txt")
+        return repo, base, bump, later
+
+    def test_only_the_push_that_sets_the_version_releases(self):
+        # The finding: a later push that still reports 1.0.0rc1 must not take v1.0.0rc1, also before any tag.
+        repo, base, bump, later = self.history()
+        self.assertEqual(self.plan(repo, "--before", bump),
+                         {"version": "1.0.0rc1", "model": "1.0.0rc1", "release": "false", "tag": ""})
+        self.assertEqual(self.plan(repo)["release"], "false")                 # no --before: HEAD^ has 1.0.0rc1
+        git(repo, "checkout", "-q", bump)
+        self.assertEqual(self.plan(repo, "--before", base),
+                         {"version": "1.0.0rc1", "model": "1.0.0rc1", "release": "true", "tag": "1.0.0-rc1"})
+        self.assertEqual(self.plan(repo)["release"], "true")                  # HEAD^ has 1.0.0.dev0
+
+    def test_a_push_of_many_commits_with_the_bump_inside_releases(self):
+        # A rebase merge: the bump is not the head commit; the version at before is what counts.
+        repo, base, bump, later = self.history()
+        self.assertEqual(self.plan(repo, "--before", base)["release"], "true")
+
+    def test_a_rerun_of_the_release_push_is_planned_again(self):
+        repo, base, bump, later = self.history()
+        git(repo, "checkout", "-q", bump)
+        git(repo, "tag", "v1.0.0rc1")
+        self.assertEqual(self.plan(repo, "--before", base)["release"], "true")
+
+    def test_unknown_before_is_no_release(self):
+        repo, base, bump, later = self.history()
+        git(repo, "checkout", "-q", bump)
+        for before in ("0" * 40, "d" * 40, "nope"):
+            with self.subTest(before):
+                self.assertEqual(self.plan(repo, "--before", before)["release"], "false")
+
+    def test_before_is_read_like_the_head_version(self):
+        # One parser for both sides: the unusual form is at before (the commit version_at reads), HEAD is a
+        # plain later commit. A parser of plain `name = value` only misreads or cannot read these forms.
+        plan = load_plan()
+        cases = [('__version__: str = "1.0.0rc1"\n', "1.0.0rc1", "false"),
+                 ('__version__ = "0.1"\n__version__ = "1.0.0rc1"\n', "1.0.0rc1", "false"),
+                 ('__version__: str = "0.9.0rc1"\n', "0.9.0rc1", "true"),
+                 ('__version__ = "1.0.0rc1"\n__version__ = "0.9.0rc1"\n', "0.9.0rc1", "true")]
+        for text, at_before, release in cases:
+            with self.subTest(text):
+                repo, base, bump, later = self.history()
+                (repo / "agenscan" / "__init__.py").write_text(text)
+                git(repo, "commit", "-q", "-am", "other form")
+                odd = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                                     text=True).stdout.strip()
+                self.commit(repo, "1.0.0rc1")                         # HEAD: plain 1.0.0rc1
+                self.assertEqual(plan.version_at(repo, odd, plan._verify()), (True, at_before))
+                self.assertEqual(self.plan(repo, "--before", odd)["release"], release)
+
+    def test_read_error_at_before_is_no_release(self):
+        # The commit is there but its version file cannot be read (a missing object): fail closed, never
+        # "no file at before", which would count as a change and let a later push take the tags.
+        repo, base, bump, later = self.history()
+        (repo / "agenscan" / "__init__.py").write_text('__version__ = "0.9.0rc1"\n')
+        git(repo, "commit", "-q", "-am", "before")
+        before = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                                text=True).stdout.strip()
+        self.commit(repo, "1.0.0rc1")
+        blob = subprocess.run(["git", "rev-parse", f"{before}:agenscan/__init__.py"], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        plan = load_plan()
+        self.assertEqual(plan.version_at(repo, before, plan._verify()), (False, None))
+        self.assertEqual(self.plan(repo, "--before", before)["release"], "false")
+
+    def test_unreadable_version_at_before_is_no_release(self):
+        repo, base, bump, later = self.history()
+        (repo / "agenscan" / "__init__.py").write_text('__version__ = make()\n')
+        git(repo, "commit", "-q", "-am", "not a literal")
+        odd = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                             text=True).stdout.strip()
+        git(repo, "checkout", "-q", bump)
+        self.assertEqual(self.plan(repo, "--before", odd)["release"], "false")
+
+    def test_no_version_file_at_before_counts_as_a_change(self):
+        repo = self.make("1.0.0rc1", ("1.0.0rc1", "a" * 64))
+        first = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                               text=True).stdout.strip()
+        git(repo, "rm", "-q", "agenscan/__init__.py")
+        git(repo, "commit", "-q", "-m", "rm")
+        gone = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+        git(repo, "checkout", "-q", first)
+        plan = load_plan()
+        self.assertEqual(plan.version_at(repo, gone, plan._verify()), (True, None))
+        self.assertEqual(self.plan(repo, "--before", gone)["release"], "true")
 
     def test_dev_version_with_rc_pin(self):
         got = self.plan(self.make("1.0.0.dev0", ("1.0.0rc1", "a" * 64)))
-        self.assertEqual(got, {"version": "1.0.0.dev0", "model": "1.0.0rc1", "release": "false"})  # rc1 in the image
+        self.assertEqual(got, {"version": "1.0.0.dev0", "model": "1.0.0rc1", "release": "false", "tag": ""})
 
     def test_final_version_with_rc_pin_is_not_released(self):
         got = self.plan(self.make("1.0.0", ("1.0.0rc1", "a" * 64)))
-        self.assertEqual(got, {"version": "1.0.0", "model": "1.0.0rc1", "release": "false"})
+        self.assertEqual(got, {"version": "1.0.0", "model": "1.0.0rc1", "release": "false", "tag": ""})
 
     def test_new_final_version_with_final_pin(self):
         got = self.plan(self.make("1.0.0", ("1.0.0", "a" * 64)))
-        self.assertEqual(got, {"version": "1.0.0", "model": "1.0.0", "release": "true"})
+        self.assertEqual(got, {"version": "1.0.0", "model": "1.0.0", "release": "true", "tag": "1.0.0"})
+
+    def test_rc_version_with_rc_or_final_pin(self):
+        for pin in ("1.0.0rc1", "1.0.0"):
+            with self.subTest(pin):
+                got = self.plan(self.make("1.0.0rc1", (pin, "a" * 64)))
+                self.assertEqual(got, {"version": "1.0.0rc1", "model": pin, "release": "true", "tag": "1.0.0-rc1"})
+
+    def test_only_rc_and_final_are_released(self):
+        cases = [("1.0.0rc1", "1.0.0.dev0"), ("1.0.0rc1", "1.0.0b1"), ("1.0.0.dev0", "1.0.0"),
+                 ("1.0.0a1", "1.0.0"), ("1.0.0b1", "1.0.0rc1"), ("1.0.0.post1", "1.0.0"), ("1.0.0rc1.dev0", "1.0.0")]
+        for version, pin in cases:
+            with self.subTest(version=version, pin=pin):
+                self.assertEqual(self.plan(self.make(version, (pin, "a" * 64)))["release"], "false")
+
+    def test_rc_claim(self):
+        repo = self.make("1.0.0rc1", ("1.0.0rc1", "a" * 64), tag="v1.0.0rc1")
+        self.assertEqual(self.plan(repo)["release"], "true")      # its own claim: a re-run
+        (repo / "later.txt").write_text("x")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "later")
+        self.assertEqual(self.plan(repo), {"version": "1.0.0rc1", "model": "1.0.0rc1", "release": "false", "tag": ""})
+
+    def test_docker_tag(self):
+        verify = load_plan()._verify()
+        for version, tag in (("1.0.0", "1.0.0"), ("1.0.0rc1", "1.0.0-rc1"), ("2.10.3rc12", "2.10.3-rc12"),
+                             ("1.0", "1.0")):
+            self.assertEqual(verify.docker_tag(version), tag)
+        for bad in ("1.0.0.dev0", "1.0.0a1", "1.0.0-rc1", "1.0.0rc", "", "latest"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                verify.docker_tag(bad)
 
     def test_released_version_is_not_released_again(self):
         repo = self.make("1.0.0", ("1.0.0", "a" * 64), tag="v1.0.0")
