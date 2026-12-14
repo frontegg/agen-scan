@@ -20,17 +20,10 @@ same in all three places (`1.0.0`, `v1.0.0`).
 | Detection rules | Fixes | New rules, new detectors | Can remove |
 | Local model | Same model | Can pin a new model | Can pin a new model |
 | Risk score weights | No change | Can change, with a note here | Can change |
-| **Experimental:** `collector/collect.ps1`, `fetch-claude` and `scan --fetch-claude`, `fetch-export`, `--chatgpt-export` | Can change in any release | Can change in any release | Can change in any release |
 
 Each core release accepts one exact local model, pinned by hash. A new model
 always comes with a new core version. Report text and layout can change in any
 release: parse `findings.json`, not the HTML.
-
-The Experimental parts are not yet tested against the real service or device
-(a live Compliance API, a real ChatGPT export, a Windows device). Their flags
-and output can change in any release, a patch release too, until they are
-tested. The README and docs/reference.md mark each one with **Experimental**
-where you use it.
 
 ## [Unreleased]
 
