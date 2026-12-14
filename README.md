@@ -18,7 +18,20 @@ network, and writes one HTML report.
 - **Offline:** `docker run --network none` is the guarantee. The egress guard
   also stops the scan if Python code tries a network or process call (exit 4).
 
-![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://raw.githubusercontent.com/frontegg/agen-scan/v1.0.0rc1/docs/images/report.png)
+**What the report shows:**
+
+| Section | What you see |
+|---|---|
+| Risk score | A score of 0–100, its drivers, and the first actions to take |
+| Findings | Each secret, personal-data and confidential finding, by severity, category and month |
+| Secrets to rotate | The exposed keys and tokens, critical first, masked |
+| Users | The users with the most risk, and the findings of each user |
+| Connectors and tools | The connectors and tools that users call, and the internet hosts in the tool calls |
+| MCP servers | The MCP servers on each device (names and hosts only) |
+| Remediation plan | The steps to fix each risk, in order |
+| Coverage | The inputs and parsers that ran, and the limits of this scan |
+
+![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://github.com/frontegg/agen-scan/raw/v1.0.0rc1/docs/images/report.png)
 *The report of the synthetic demo below. No real data.*
 
 **1.0.0-rc1 is a release candidate** (PyPI `1.0.0rc1`, image tag `1.0.0-rc1`,
