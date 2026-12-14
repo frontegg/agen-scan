@@ -95,6 +95,9 @@ python3 -m venv ~/.venvs/agenscan                 # outside the clone
 ```
 
 The pinned version and hash are `PINNED_MANIFEST` in `agenscan/classifier.py`.
+The first `pip install` works only once that `agenscan-model` version is on
+PyPI (the release publishes it with `release.yml`, `stage=model`). Until then,
+use `--model off` or the published image, which has the model inside.
 A maintainer who builds a new model puts its files into
 `packaging/agenscan-model/agenscan_model/` (ignored by git), runs the tools in
 `training/`, and updates the pin.
