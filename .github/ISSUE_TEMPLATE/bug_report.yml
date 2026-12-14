@@ -1,0 +1,80 @@
+name: Bug report
+description: A scan, fetch or collector run that fails or gives a wrong result
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never attach prompt text, an export, an API dump folder, a collector bundle, `report/forensic/` or `AGEN_SCAN_DEBUG=1` output.** This issue is public.
+        A security problem goes to private vulnerability reporting, not here: see SECURITY.md.
+  - type: checkboxes
+    id: no-real-data
+    attributes:
+      label: Data check
+      options:
+        - label: This issue holds no prompt text, no export, no secret and no forensic page.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `agen-scan --version` (or `docker run --rm <image> --version`)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you ran it
+      options:
+        - Docker image
+        - pipx / uvx (PyPI)
+        - From a clone
+        - Docker Compose
+    validations:
+      required: true
+  - type: input
+    id: image
+    attributes:
+      label: Image tag or digest (Docker only)
+  - type: input
+    id: os
+    attributes:
+      label: OS and CPU
+      description: For example the output of `uname -sm`, or Windows and its version
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command line
+      description: Replace your folder names
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what you got
+      description: |
+        For a false positive or a missed finding, give the category, the rule or detector ID and the masked value from report.md (for example `ab******yz (len 40)`). Never the raw value.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Exit code and error lines
+      description: "An error line can show paths or values from the input. Redact names and values (people, customers, projects) before you post."
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: inspect
+    attributes:
+      label: inspect output (input errors with a Claude export)
+      description: The output of `agen-scan inspect <path>`. It shows the input and member file names, key names and some values, and an error line can show paths or values from the export. Reproduce the problem with synthetic data if you can (in a clone of this repository, python3 -m tests.synthetic --out demo writes demo/claude-export.zip). Otherwise review the whole output and redact names and values (people, customers, projects) before you post.
+      render: text
+  - type: textarea
+    id: model
+    attributes:
+      label: model block of findings.json (local model problems)
+      render: json

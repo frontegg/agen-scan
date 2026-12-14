@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/frontegg/agen-scan/security/advisories/new
+    about: Use private vulnerability reporting. Never open a public issue for a security problem.
+  - name: Report a conduct problem
+    url: mailto:security@frontegg.com
+    about: Email security@frontegg.com with the subject "agen-scan conduct:". Never in a public issue.
+  - name: Troubleshooting guide
+    url: https://github.com/frontegg/agen-scan/blob/main/docs/troubleshooting.md
+    about: Find the line you see and the fix.

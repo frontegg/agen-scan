@@ -1,0 +1,37 @@
+name: Question or idea
+description: Ask how to do something, or suggest a new feature
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never attach prompt text, an export, a secret or `report/forensic/`.** This issue is public.
+        A bug goes in the bug report form. A security problem goes to private vulnerability reporting: see SECURITY.md.
+  - type: checkboxes
+    id: no-real-data
+    attributes:
+      label: Data check
+      options:
+        - label: This issue holds no prompt text, no export, no secret and no forensic page.
+          required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Question
+        - Feature idea
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: Your question or idea
+      description: What you want to do, and what you tried. For an idea, the problem it solves.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version (if it matters)
+      description: The output of `agen-scan --version`
