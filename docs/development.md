@@ -126,8 +126,8 @@ digest and push it; you do not need to rebuild it.
 | Forensic lab | Unit tests, and the same real export: links open the record with the match |
 | Compliance API fetch and reader | A mock server built from the public docs, and end-to-end tests through the mock. **Not run against a live organization.** |
 | ChatGPT export reader | Unit and end-to-end tests on a synthetic export built from the field names of open-source parsers. **Not run on a real export.** |
+| `collect.ps1` (Windows) | Not tested on a Windows device. |
 | End to end, every source | One seeded synthetic world as a Claude export, a ChatGPT export and the mock Compliance API. The command line finds exactly the planted rule findings for each source; no planted secret and no key reach an output file. |
-| `collect.ps1` (Windows) | **Experimental:** not tested on a Windows device. |
 | Label quality of the local model | **Checked on synthetic data only.** Treat model findings as leads to review. |
 | Network monitor check of a full scan on each OS | **Not done yet.** |
 
@@ -163,7 +163,8 @@ move, so the order matters.
    `<tag>` (for example `1.0.0-rc1`) to Docker Hub and ghcr.io, with an
    attestation. Only a final version moves `latest`.
 7. Make a draft GitHub release `v<version>` that holds one core wheel of this
-   version and one model wheel (`release.yml` checks this). The model wheel
+   version and one model wheel (`release.yml` checks this), plus the README demo
+   file: `python3 -m tests.synthetic --out demo`, then attach `demo/claude-export.zip`. The model wheel
    version is `PINNED_MANIFEST` in `agenscan/classifier.py`, not the core
    version. If that pinned model wheel is already on the target index, leave it
    out of the draft and skip `stage=model`: `stage=core` downloads it. Then run
