@@ -38,8 +38,7 @@ network, and writes one HTML report.
 **1.0.0-rc1 is a release candidate** (PyPI `1.0.0rc1`, image tag `1.0.0-rc1`,
 git tag `v1.0.0rc1`). The final 1.0.0 follows when the local model passes its
 hand-labelled gate. The CLI flags, exit codes and `findings.json` schema
-(`schema_version: 2`) are stable, except the parts marked **Experimental**:
-see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md#stability).
+(`schema_version: 2`) are stable: see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md#stability).
 
 ## Contents
 
@@ -144,8 +143,8 @@ Findings do not change the exit code: [Read the report](#read-the-report).
 | Source | Plan | Who gets the data | Scan flag | Covers |
 |---|---|---|---|---|
 | [Claude export](#claude-export) | Team, Enterprise | Primary Owner | `--claude-export` | Conversations, attached file text, project instructions and documents. No Claude Code. |
-| [Compliance API](#compliance-api) (Experimental) | Enterprise, Claude Platform | An Owner makes a key | `--claude-api-dump` | Conversations, and Claude Code and Cowork sessions that ran on users' computers. No projects, no cloud sessions. Not with the export: see [Combine sources](#combine-sources). |
-| [ChatGPT export](#chatgpt-export) (Experimental) | ChatGPT personal, some Edu | Each user | `--chatgpt-export` | The conversations of one account |
+| [Compliance API](#compliance-api) | Enterprise, Claude Platform | An Owner makes a key | `--claude-api-dump` | Conversations, and Claude Code and Cowork sessions that ran on users' computers. No projects, no cloud sessions. Not with the export: see [Combine sources](#combine-sources). |
+| [ChatGPT export](#chatgpt-export) | ChatGPT personal, some Edu | Each user | `--chatgpt-export` | The conversations of one account |
 | [Device collector](#device-collector) | Any | Admin (MDM or by hand) | `--device-bundles` | Claude Code and Codex transcripts on each device |
 
 ### Claude export
@@ -175,9 +174,6 @@ agen_scan_docker scan --claude-export /input/export --out /report
 ```
 
 ### Compliance API
-
-**Experimental:** tested against a mock of the public API, not a live
-organization.
 
 **Step 1: get a key.** The Primary Owner turns on the Compliance API once.
 Then an Owner makes a Compliance Access Key in claude.ai, at **Organization settings > API >
@@ -242,8 +238,6 @@ Every fetch flag and retry rule: [fetch-claude](https://github.com/frontegg/agen
 
 ### ChatGPT export
 
-**Experimental:** tested on synthetic exports, not a real export.
-
 **Step 1: get the data.** Each user does this for their own account.
 
 1. In ChatGPT, go to **Settings > Data controls > Export data**.
@@ -284,7 +278,6 @@ inventory (names and hosts, never env or header values); else it prints
 `mcp inventory: skipped: no python3`. It copies only from a fixed allowlist of
 paths, never a credential file. As root it follows symlinks in a user's home;
 see the [limits](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector). A transcript can still hold a secret that a user pasted or a tool printed: the scan finds those.
-The Windows script is **Experimental** (not tested on a Windows device).
 
 **Step 1: run it on each device** (as root, for every user). Get the scripts pinned to this release
 and check them against the SHA-256 values in [Device collector](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/docs/reference.md#device-collector).

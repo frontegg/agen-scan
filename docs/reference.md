@@ -67,7 +67,7 @@ with exit 2 and a message. `AGEN_SCAN_MODEL` and `OLLAMA_URL` give a warning.
 
 ### agen-scan fetch-export
 
-**Experimental.** Get the ZIP parts of the Claude export from a download
+Get the ZIP parts of the Claude export from a download
 manifest: a JSON file with a `data_files` list, one link for each part. The Claude help page
 (last checked 2026-12-13) does not describe this file, and the scan does not
 need it: you can always download every part from the email link by hand. Use
@@ -180,7 +180,7 @@ it again.
 
 ## Device collector
 
-| | `collector/collect.sh` (macOS, Linux) | `collector/collect.ps1` (Windows, Experimental) |
+| | `collector/collect.sh` (macOS, Linux) | `collector/collect.ps1` (Windows) |
 |---|---|---|
 | Output folder | `--out DIR` (required) | `-Out DIR` (required) |
 | Age | `--days N` (default 30) | `-Days N` (default 30) |

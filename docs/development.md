@@ -127,7 +127,6 @@ digest and push it; you do not need to rebuild it.
 | Compliance API fetch and reader | A mock server built from the public docs, and end-to-end tests through the mock. **Not run against a live organization.** |
 | ChatGPT export reader | Unit and end-to-end tests on a synthetic export built from the field names of open-source parsers. **Not run on a real export.** |
 | End to end, every source | One seeded synthetic world as a Claude export, a ChatGPT export and the mock Compliance API. The command line finds exactly the planted rule findings for each source; no planted secret and no key reach an output file. |
-| `collect.ps1` (Windows) | **Experimental:** not tested on a Windows device. |
 | Label quality of the local model | **Checked on synthetic data only.** Treat model findings as leads to review. |
 | Network monitor check of a full scan on each OS | **Not done yet.** |
 

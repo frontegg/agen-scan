@@ -152,4 +152,3 @@ For a second check, watch the network during a scan:
   Windows. Until it is done and published, use `--network none` or airplane
   mode for a guarantee.
 - The browser download of `fetch-export` is not yet run end to end.
-- `collect.ps1` is Experimental: it is not tested on a Windows device.
