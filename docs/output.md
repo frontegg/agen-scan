@@ -167,7 +167,7 @@ they do not add to the score. Scores from 0.1 and 1.0 cannot be compared.
    `MCP inventory skipped: windows.` or `MCP inventory skipped: no python3.`
    for a Windows or no-python3 bundle. Each item starts with `<user>@<host>: `.
 5. Run the scan on the synthetic export of
-   [Try it with demo data](../README.md#try-it-with-demo-data-about-2-minutes).
+   [Try it now](../README.md#try-it-now-about-2-minutes).
    `demo/expected.json` lists the planted rule findings. This command compares
    them with `report/findings.json` and prints `PASS` or the rules that differ
    (the local model adds findings of its own; they are not in the list):

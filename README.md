@@ -5,55 +5,16 @@
 [![Docker image 1.0.0-rc1](https://img.shields.io/badge/docker-1.0.0--rc1-blue.svg)](https://hub.docker.com/r/frontegg/agen-scan/tags)
 [![PyPI](https://img.shields.io/pypi/v/agenscan?include_prereleases&label=pypi)](https://pypi.org/project/agenscan/)
 
-Find the secrets, personal data and confidential material that your
-organization sent to Claude and ChatGPT. The scan runs on your computer, with no
-network, and writes one HTML report.
+**Find every secret, password, piece of personal data and confidential document
+that your company pasted into Claude and ChatGPT. On your own computer. No network. No AI
+service. One HTML report.**
 
-- **Inputs:** the Claude export, the Compliance API (Claude Enterprise), ChatGPT
-  exports, and Claude Code and Codex transcripts from each device.
-- **Detection:** open rules, plus a small local model on one CPU core. No AI
-  service sees the data.
-- **Output:** a CISO dashboard with a risk score, an action plan and a link
-  from each count to the findings behind it.
-- **Offline:** `docker run --network none` is the guarantee. The egress guard
-  also stops the scan if Python code tries a network or process call (exit 4).
+- **100% local.** The scan runs in Docker with `--network none`. No byte leaves the computer.
+- **No LLM.** Open rules and a small local model on one CPU core. No AI service sees a prompt.
+- **One report for the CISO.** A risk score, the secrets to rotate, the users,
+  the connectors, the tools and the MCP servers, and an action plan.
 
-**What the report shows:**
-
-| Section | What you see |
-|---|---|
-| Risk score | A score of 0–100, its drivers, and the first actions to take |
-| Findings | Each secret, personal-data and confidential finding, by severity, category and month |
-| Exposed secrets to rotate | The exposed keys and tokens, critical first, masked |
-| Users | The users with the most risk, and the findings of each user |
-| Conversations | Each conversation with findings: its user, and each finding masked |
-| Connectors and internet hosts | The connectors, the most used tools, and the internet hosts in the tool calls |
-| MCP servers on devices | The MCP servers on each device: the name, and the host or the command and package (never env or header values) |
-| Remediation plan | The steps to fix each risk, in order |
-| Coverage | The inputs and parsers that ran, and the limits of this scan |
-
-![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://github.com/frontegg/agen-scan/raw/v1.0.0rc1/docs/images/report.png)
-*The report of the synthetic demo below. No real data.*
-
-**1.0.0-rc1 is a release candidate** (PyPI `1.0.0rc1`, image tag `1.0.0-rc1`,
-git tag `v1.0.0rc1`). The final 1.0.0 follows when the local model passes its
-hand-labelled gate. The CLI flags, exit codes and `findings.json` schema
-(`schema_version: 2`) are stable: see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md#stability).
-
-## Contents
-
-- [Try it with demo data (about 2 minutes)](#try-it-with-demo-data-about-2-minutes)
-- [Quick start](#quick-start)
-- [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#compliance-api), [ChatGPT export](#chatgpt-export), [Device collector](#device-collector)
-- [Combine sources](#combine-sources)
-- [Read the report](#read-the-report)
-- [Clean up after the scan](#clean-up-after-the-scan)
-- [Install without Docker](#install-without-docker)
-- [When it fails](#when-it-fails)
-- [Safety in short](#safety-in-short)
-- [Documentation and support](#documentation-and-support)
-
-## Try it with demo data (about 2 minutes)
+## Try it now (about 2 minutes)
 
 No real data. You need Docker (running), `git` and Python 3.9 or later.
 
@@ -92,6 +53,53 @@ wrote /report/report.html
 ```
 
 `0 unrecognized items` means the whole input was read. Open `report/report.html`.
+
+## What you get
+
+![The top of report.html for the synthetic demo export: severity counts, totals, risk score 58 of 100 and its drivers, and the first action](https://github.com/frontegg/agen-scan/raw/v1.0.0rc1/docs/images/report.png)
+*The report of the synthetic demo above. No real data.*
+
+| Section | What you see |
+|---|---|
+| Risk score | A score of 0–100, its drivers, and the first actions to take |
+| Findings | Each secret, personal-data and confidential finding, by severity, category and month |
+| Exposed secrets to rotate | The exposed keys and tokens, critical first, masked |
+| Users | The users with the most risk, and the findings of each user |
+| Conversations | Each conversation with findings: its user, and each finding masked |
+| Connectors and internet hosts | The connectors, the most used tools, and the internet hosts in the tool calls |
+| MCP servers on devices | The MCP servers on each device: the name, and the host or the command and package (never env or header values) |
+| Remediation plan | The steps to fix each risk, in order |
+| Coverage | The inputs and parsers that ran, and the limits of this scan |
+
+**How it works:**
+
+- **Inputs:** the Claude export, the Compliance API (Claude Enterprise), ChatGPT
+  exports, and Claude Code and Codex transcripts from each device.
+- **Detection:** open rules, plus a small local model on one CPU core. No AI
+  service sees the data.
+- **Output:** a CISO dashboard with a risk score, an action plan and a link
+  from each count to the findings behind it.
+- **Offline:** `docker run --network none` is the guarantee. The egress guard
+  also stops the scan if Python code tries a network or process call (exit 4).
+
+**1.0.0-rc1 is a release candidate** (PyPI `1.0.0rc1`, image tag `1.0.0-rc1`,
+git tag `v1.0.0rc1`). The final 1.0.0 follows when the local model passes its
+hand-labelled gate. The CLI flags, exit codes and `findings.json` schema
+(`schema_version: 2`) are stable: see the [stability promise](https://github.com/frontegg/agen-scan/blob/v1.0.0rc1/CHANGELOG.md#stability).
+
+## Contents
+
+- [Try it now (about 2 minutes)](#try-it-now-about-2-minutes)
+- [What you get](#what-you-get)
+- [Quick start](#quick-start)
+- [Pick your data source](#pick-your-data-source): [Claude export](#claude-export), [Compliance API](#compliance-api), [ChatGPT export](#chatgpt-export), [Device collector](#device-collector)
+- [Combine sources](#combine-sources)
+- [Read the report](#read-the-report)
+- [Clean up after the scan](#clean-up-after-the-scan)
+- [Install without Docker](#install-without-docker)
+- [When it fails](#when-it-fails)
+- [Safety in short](#safety-in-short)
+- [Documentation and support](#documentation-and-support)
 
 ## Quick start
 
