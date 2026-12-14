@@ -5,11 +5,11 @@
 [![Docker image 1.0.0-rc1](https://img.shields.io/badge/docker-1.0.0--rc1-blue.svg)](https://hub.docker.com/r/frontegg/agen-scan/tags)
 [![PyPI](https://img.shields.io/pypi/v/agenscan?include_prereleases&label=pypi)](https://pypi.org/project/agenscan/)
 
-**Find every secret, password, piece of personal data and confidential document
-that your company pasted into Claude and ChatGPT. On your own computer. No network. No AI
-service. One HTML report.**
+**Find the secrets, passwords, personal data and confidential documents that
+your company pasted into Claude and ChatGPT. On your own computer. No network
+in the scan. No AI service. One HTML report.**
 
-- **100% local.** The scan runs in Docker with `--network none`. No byte leaves the computer.
+- **100% local scan.** The scan runs in Docker with `--network none`: no byte leaves the computer while it reads your data.
 - **No LLM.** Open rules and a small local model on one CPU core. No AI service sees a prompt.
 - **One report for the CISO.** A risk score, the secrets to rotate, the users,
   the connectors, the tools and the MCP servers, and an action plan.
